@@ -1,0 +1,1 @@
+.hist-card.is-selected{border:1px solid rgba(0,122,255,.5);-webkit-box-shadow:inset 0 1px 0 hsla(0,0%,100%,.52),0 0 0 3px rgba(0,122,255,.14);box-shadow:inset 0 1px 0 hsla(0,0%,100%,.52),0 0 0 3px rgba(0,122,255,.14)}
