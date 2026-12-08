@@ -36,6 +36,8 @@ type Offer = {
   outCny?: number; // 仅 token 计价：输出 ¥/1M
   note: string;
   groups: string[];
+  grp?: string; // 计价所用分组；非 default 时展示
+  conf?: "ok" | "est" | "suspect"; // est=由 token 价按 720p≈21600 tok/s 估算；suspect=占位价/公益倍率，默认不参与排名
 };
 type Site = {
   origin: string;
@@ -98,7 +100,20 @@ async function pool<T>(items: T[], n: number, fn: (x: T, i: number) => Promise<v
 
 // ---------- 发现 ----------
 
-const TITLES = ["New API", "One API", "VoAPI", "Veloera", "Done Hub", "AnyRouter", "API 中转", "AI 中转", "大模型 API", "AI 网关"];
+// urlscan 查询表。2026-12-08 实测：中文标题出货率最高（"AI中转|API中转|中转站" 11/86、"公益站" 4/13），
+// crt.sh 通配查询 502、DDG html 空结果、Bing 无真站，所以主力是 urlscan 的短窗口反复查。
+const T = (...xs: string[]) => xs.map((x) => `page.title:"${x}"`).join(" OR ");
+const QUERIES: { name: string; q: string }[] = [
+  { name: "new-api 默认标题", q: T("New API", "One API", "VoAPI", "Veloera", "Done Hub", "AnyRouter") },
+  { name: "中转", q: T("AI中转", "API中转", "中转站", "API 中转", "AI 中转") },
+  { name: "公益站", q: T("公益站", "公益API", "公益 API") },
+  { name: "大模型", q: T("大模型", "大模型 API", "大模型API") },
+  { name: "算力", q: T("算力", "AI算力") },
+  { name: "AI+API", q: `page.title:"AI" AND page.title:"API"` },
+  { name: "网关", q: T("AI 网关", "AI网关", "API 网关", "API Gateway", "AI Gateway") },
+  { name: "Gemini", q: T("Gemini") },
+  { name: "聚合", q: T("聚合", "AI 聚合", "API 聚合") },
+];
 
 function toOrigin(raw: string): string | null {
   let s = raw.trim();
@@ -113,13 +128,15 @@ function toOrigin(raw: string): string | null {
   }
 }
 
-async function fromUrlscan(days: number, pages: number): Promise<Set<string>> {
-  const out = new Set<string>();
+async function fromUrlscan(days: number, pages: number): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
   const key = process.env.URLSCAN_API_KEY;
-  for (const title of TITLES) {
+  for (const { name, q: body } of QUERIES) {
+    const set = new Set<string>();
+    out.set(name, set);
     let after = "";
     for (let p = 0; p < pages; p++) {
-      const q = encodeURIComponent(`page.title:"${title}" AND date:>now-${days}d`);
+      const q = encodeURIComponent(`(${body}) AND date:>now-${days}d`);
       const r = await fetch(`https://urlscan.io/api/v1/search/?q=${q}&size=100${after ? `&search_after=${after}` : ""}`, {
         headers: key ? { "API-Key": key, "user-agent": UA } : { "user-agent": UA },
         signal: AbortSignal.timeout(20000),
@@ -128,13 +145,14 @@ async function fromUrlscan(days: number, pages: number): Promise<Set<string>> {
       const d: any = await r.json();
       for (const it of d.results ?? []) {
         const o = toOrigin(it.page?.domain ?? "");
-        if (o && !/^https?:\/\/(\d+\.){3}\d+/.test(o)) out.add(o);
+        if (o && !/^https?:\/\/(\d+\.){3}\d+/.test(o)) set.add(o);
       }
       const last = d.results?.[d.results.length - 1];
       if (!d.has_more || !last?.sort) break;
       after = encodeURIComponent(last.sort.join(","));
       await new Promise((r) => setTimeout(r, 1200)); // 匿名限额友好
     }
+    await new Promise((r) => setTimeout(r, 1200));
   }
   return out;
 }
@@ -217,26 +235,73 @@ async function snowball(db: Db): Promise<Set<string>> {
 
 // ---------- 验证 + 价目解析 ----------
 
+// 分组：用户在令牌里可选的是 usable_group；取 enable_groups ∩ usable_group 中倍率最低且 >0 的（0 倍＝free 池，另标）。有 default 就用 default。
+function pickGroup(m: any, pr: any): { ratio: number; grp: string } {
+  const gr: Record<string, number> = pr.group_ratio ?? {};
+  const usable = pr.usable_group && typeof pr.usable_group === "object" ? Object.keys(pr.usable_group) : [];
+  const eg: string[] = m.enable_groups ?? [];
+  let cand = usable.length ? eg.filter((g) => usable.includes(g)) : eg;
+  if (!cand.length) cand = eg;
+  if (cand.includes("default")) return { ratio: gr.default ?? 1, grp: "default" };
+  if (!cand.length) return { ratio: 1, grp: "" };
+  const pos = cand.filter((g) => (gr[g] ?? 1) > 0);
+  const use = pos.length ? pos : cand;
+  const best = use.reduce((a, b) => ((gr[a] ?? 1) <= (gr[b] ?? 1) ? a : b), use[0]);
+  return { ratio: gr[best] ?? 1, grp: best };
+}
+
+const UNIT_MAP: Record<string, string> = { video_seconds: "second", seconds: "second", video_count: "video", image_count: "image", count: "call" };
+const TOK_PER_SEC: Record<string, number> = { "480": 9600, "720": 21600, "1080": 48600 }; // w*h*24fps/1024，粗估
+
+/** 解析 new-api 的 billing_expr（tiered_expr）。返回 USD 口径（未乘 group 倍率）。 */
+function parseExpr(expr: string): { unit: string; usd: number; outUsd?: number; est?: boolean; tokPerS?: number } | null {
+  // a) u("seconds"|"video_count"|…) * N
+  const u = expr.match(/u\("(\w+)"\)\s*\*\s*([\d.]+)(?!\s*\/\s*1000000)/);
+  if (u && UNIT_MAP[u[1]]) return { unit: UNIT_MAP[u[1]], usd: Number(u[2]) };
+  // b) u("tokens") * A / 1000000 [/ 汇率]：A 为每百万 token 价（USD；若带 /7.3 则 A 是人民币）
+  const tiers = [...expr.matchAll(/tier\("([^"]*)",\s*u\("tokens"\)\s*\*\s*([\d.]+)\s*\/\s*1000000(?:\s*\/\s*([\d.]+))?\)/g)];
+  if (tiers.length) {
+    // 取「无视频输入」里 720 档（没有就取第一档）
+    const pick = tiers.find((t) => /720/.test(t[1]) && /none|no_video/.test(t[1])) ?? tiers.find((t) => /none|no_video/.test(t[1])) ?? tiers[0];
+    const usdPerM = Number(pick[2]) / (pick[3] ? Number(pick[3]) : 1);
+    const res = /1080/.test(pick[1]) ? "1080" : /480/.test(pick[1]) && !/720/.test(pick[1]) ? "480" : "720";
+    return { unit: "1M_tok", usd: usdPerM, est: true, tokPerS: TOK_PER_SEC[res] };
+  }
+  // c) p * A + c * B（A、B 为 USD/百万 token）；多档（峰谷）取最贵档，保守
+  const ins = [...expr.matchAll(/\bp\s*\*\s*([\d.]+)/g)].map((x) => Number(x[1]));
+  const outs = [...expr.matchAll(/\bc\s*\*\s*([\d.]+)/g)].map((x) => Number(x[1]));
+  if (ins.length) return { unit: "1M_in", usd: Math.max(...ins), outUsd: outs.length ? Math.max(...outs) : undefined };
+  return null;
+}
+
 function parseOffers(pr: any, rate: number): Offer[] {
-  const groupRatio: Record<string, number> = pr.group_ratio ?? {};
   const offers: Offer[] = [];
   for (const m of pr.data ?? []) {
-    const groups: string[] = m.enable_groups ?? [];
-    const gr = groups.length ? Math.min(...groups.map((g) => groupRatio[g] ?? 1)) : 1;
+    const { ratio: gr, grp } = pickGroup(m, pr);
     const kind = m.display_category || (m.supported_endpoint_types ?? []).join(",") || "text";
-    const base = { model: String(m.model_name), kind: String(kind), groups, note: String(m.description ?? "").slice(0, 60) };
-    const tier = typeof m.billing_expr === "string" ? m.billing_expr.match(/u\("(\w+)"\)\s*\*\s*([\d.]+)/) : null;
-    if (m.billing_mode === "tiered_expr" && tier) {
-      const unit = ({ video_seconds: "second", video_count: "video", image_count: "image" } as Record<string, string>)[tier[1]] ?? tier[1];
-      const usd = Number(tier[2]) * gr;
-      offers.push({ ...base, unit, usd, cny: usd * rate });
+    const base = { model: String(m.model_name), kind: String(kind), groups: m.enable_groups ?? [], grp, note: String(m.description ?? "").slice(0, 60) };
+    const isVideo = /video/i.test(String(kind) + (m.supported_endpoint_types ?? []).join(","));
+    let o: Offer | null = null;
+    const pe = m.billing_mode === "tiered_expr" && typeof m.billing_expr === "string" ? parseExpr(m.billing_expr) : null;
+    if (pe) {
+      const usd = pe.usd * gr;
+      if (pe.unit === "1M_tok" && pe.tokPerS) {
+        const cny = usd * rate * (pe.tokPerS / 1e6); // ¥/s 估算
+        o = { ...base, unit: "second", usd: usd * (pe.tokPerS / 1e6), cny, conf: "est" };
+      } else o = { ...base, unit: pe.unit, usd, cny: usd * rate, outCny: pe.outUsd ? pe.outUsd * gr * rate : undefined, conf: "ok" };
     } else if (m.quota_type === 1 && m.model_price > 0) {
       const usd = m.model_price * gr;
-      offers.push({ ...base, unit: "call", usd, cny: usd * rate });
-    } else if (m.model_ratio > 0) {
+      o = { ...base, unit: "call", usd, cny: usd * rate, conf: "ok" };
+    } else if (m.model_ratio > 0 && m.billing_mode !== "tiered_expr") {
       const usd = m.model_ratio * 2 * gr;
-      offers.push({ ...base, unit: "1M_in", usd, cny: usd * rate, outCny: usd * (m.completion_ratio ?? 1) * rate });
+      o = { ...base, unit: "1M_in", usd, cny: usd * rate, outCny: usd * (m.completion_ratio ?? 1) * rate, conf: "ok" };
     }
+    if (!o) continue;
+    // 占位/特殊倍率：视频按次价低得离谱（实际按 token 结算）、公益/free 分组倍率 <0.02
+    if (isVideo && o.unit === "call" && o.cny < 0.5) o.conf = "suspect";
+    if (gr < 0.02) o.conf = "suspect";
+    if (o.unit === "1M_in" && o.cny < 0.001) o.conf = "suspect"; // :free / 免费占位
+    offers.push(o);
   }
   return offers;
 }
@@ -271,7 +336,9 @@ async function discover() {
   const found = new Map<string, Set<string>>();
   const add = (s: Set<string>, src: string) => { for (const o of s) (found.get(o) ?? found.set(o, new Set()).get(o)!).add(src); };
 
-  add(await fromUrlscan(days, pages), "urlscan");
+  const known = new Set(Object.keys(db));
+  const byQuery = await fromUrlscan(days, pages);
+  for (const set of byQuery.values()) add(set, "urlscan");
   add(await fromFofa(), "fofa");
   add(await fromShodan(), "shodan");
   add(await fromGithubLists(), "github");
@@ -300,6 +367,11 @@ async function discover() {
     if (!n) break;
   }
   saveDb(db);
+  console.error("urlscan 各查询出货率（候选 → 真站 → 其中新站）：");
+  for (const [name, set] of byQuery) {
+    const real = [...set].filter((o) => db[o]);
+    console.error(`  ${name.padEnd(12)} ${String(set.size).padStart(4)} → ${String(real.length).padStart(3)} → ${real.filter((o) => !known.has(o)).length}`);
+  }
   console.error(`验证通过 ${ok}，新增 ${fresh}，库共 ${Object.keys(db).length} 站 → ${DB_PATH}`);
 }
 
@@ -407,11 +479,42 @@ function coverage() {
     }
 }
 
+// ---------- 目标模型盯盘 ----------
+// 每个目标：正则（匹配模型名或描述）+ 可比单位。同一单位才排名；价格已折人民币（含 group 倍率与站点充值汇率）。
+const TARGETS: { name: string; re: RegExp; must?: RegExp }[] = [
+  { name: "Gemini 4", re: /gemini[-_.\s]*4(?!\d)/i },
+  { name: "Seedance 2.5", re: /(seedance|seadance|seadanco|doubao-seed\w*|\bsd)[-_.\s]*2[-_.]?5/i },
+  { name: "GPT Image 2.5/2.6", re: /gpt[-_.\s]*image[-_.\s]*2[-_.]?[56]/i },
+  { name: "DeepSeek V4.1 Flash(1017)", re: /deepseek.*(v?4[-_.]?1).*flash|deepseek.*flash.*(v?4[-_.]?1)/i },
+];
+
+function watch() {
+  const top = Number(arg("top", "5"));
+  const sites = Object.values(loadDb()).filter((s) => s.fails < 3);
+  for (const t of TARGETS) {
+    const all = sites.flatMap((s) => s.offers.filter((o) => t.re.test(o.model) || t.re.test(o.note)).map((o) => ({ s, o })));
+    const rows = flag("all") ? all : all.filter((r) => r.o.conf !== "suspect");
+    console.log(`\n== ${t.name}：可信 ${rows.length} 条 / ${new Set(rows.map((r) => r.s.origin)).size} 站（另有 ${all.length - rows.length} 条占位价或公益倍率已隐藏，--all 查看）`);
+    const byUnit = new Map<string, typeof rows>();
+    for (const r of rows) (byUnit.get(r.o.unit) ?? byUnit.set(r.o.unit, []).get(r.o.unit)!).push(r);
+    for (const [unit, rs] of [...byUnit].sort((a, b) => b[1].length - a[1].length)) {
+      rs.sort((a, b) => a.o.cny - b.o.cny);
+      console.log(`  [${unit}]`);
+      for (const { s, o } of rs.slice(0, top)) {
+        const mark = /1017|10月17/.test(o.model + o.note) ? " ★1017" : "";
+        console.log(`   ¥${o.cny.toFixed(4).padStart(9)}${o.outCny ? ` (out ¥${o.outCny.toFixed(2)})` : ""}  ${o.model}  ${s.origin}${o.grp && o.grp !== "default" ? ` [组:${o.grp}]` : ""}${o.conf === "est" ? " [token估算]" : ""}${s.register ? "" : " [关注册]"}${mark}  ${o.note.slice(0, 40)}`);
+      }
+    }
+  }
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "discover") await discover();
   else if (cmd === "rank") rank();
   else if (cmd === "sweep") await sweep();
+  else if (cmd === "watch") watch();
+  else if (cmd === "hunt") { await discover(); watch(); } // 一条龙：发现 → 验证 → 目标盯盘，cron 直接调这个
   else if (cmd === "coverage") coverage();
   else console.error("用法: sweep <域名清单> | coverage | discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
 }
