@@ -11,6 +11,7 @@
 #        PREFIXES=www,api,ai,gateway,newapi
 #   3. crontab：  17 3 * * *  flock -n /tmp/relay-scout.lock /root/relay-scout/relay-scout-pipeline.sh >> /root/relay-scout/pipeline.log 2>&1
 #
+# 排障：CHECK_ONLY=1 ./relay-scout-pipeline.sh（只认证+列区+HEAD，不下载）
 # 可调：RELAY_SCOUT_HOME（默认脚本所在目录）、SKIP_DOWNLOAD=1（只重跑处理，不连 CZDS）、PART_LINES（分片行数，默认 200000）
 set -euo pipefail
 
@@ -29,17 +30,30 @@ mkdir -p "$ZONES" "$WORK" "$SEEN"
 RUN="$WORK/run-$(date +%F)"
 [ -f "$RUN/complete" ] && { echo "$(date -Is) 今日已完成，退出"; exit 0; }
 
-# 1) 下载所有已获批的区文件（令牌 24h 有效）
+# 1) 下载所有已获批的区文件（令牌 24h 有效）。每一步都打印 HTTP 状态码，失败原因一眼可见。
+#    CHECK_ONLY=1：只认证、列出已获批的区、对每个区发 HEAD 看能不能下，不下载（排障用）。
 if [ -z "${SKIP_DOWNLOAD:-}" ]; then
-  TOKEN="$(curl -fsS -X POST https://account-api.icann.org/api/authenticate -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg u "$CZDS_USER" --arg p "$CZDS_PASS" '{username:$u,password:$p}')" | jq -r .accessToken)"
-  [ -n "$TOKEN" ] && [ "$TOKEN" != null ] || { echo "CZDS 认证失败（账号/密码，或还没有获批的区）"; exit 1; }
-  curl -fsS -H "Authorization: Bearer $TOKEN" https://czds-api.icann.org/czds/downloads/links | jq -r '.[]' | while read -r url; do
+  echo "$(date -Is) 本机出口 IP：$(curl -fsS -m 10 https://api.ipify.org || echo 未知)"
+  AUTH_OUT="$(curl -sS -w '\n%{http_code}' -X POST https://account-api.icann.org/api/authenticate -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg u "$CZDS_USER" --arg p "$CZDS_PASS" '{username:$u,password:$p}')")"
+  AUTH_CODE="${AUTH_OUT##*$'\n'}"; AUTH_BODY="${AUTH_OUT%$'\n'*}"
+  TOKEN="$(printf '%s' "$AUTH_BODY" | jq -r '.accessToken // empty' 2>/dev/null || true)"
+  [ -n "$TOKEN" ] || { echo "CZDS 认证失败 HTTP $AUTH_CODE：$(printf '%s' "$AUTH_BODY" | head -c 300)"; exit 1; }
+  LINKS_OUT="$(curl -sS -w '\n%{http_code}' -H "Authorization: Bearer $TOKEN" https://czds-api.icann.org/czds/downloads/links)"
+  LINKS_CODE="${LINKS_OUT##*$'\n'}"; LINKS_BODY="${LINKS_OUT%$'\n'*}"
+  [ "$LINKS_CODE" = 200 ] || { echo "取下载清单失败 HTTP $LINKS_CODE：$(printf '%s' "$LINKS_BODY" | head -c 300)"; exit 1; }
+  echo "$(date -Is) 已获批可下载的区：$(printf '%s' "$LINKS_BODY" | jq -r '[.[] | split("/") | last | sub("\\.zone$";"")] | join(" ")')"
+  printf '%s' "$LINKS_BODY" | jq -r '.[]' | while read -r url; do
     tld="$(basename "$url" .zone)"
+    if [ -n "${CHECK_ONLY:-}" ]; then
+      echo "  $tld HEAD → HTTP $(curl -sS -o /dev/null -I -w '%{http_code} %{size_download}' -H "Authorization: Bearer $TOKEN" "$url")"; continue
+    fi
     echo "$(date -Is) 下载 $tld"
-    curl -fsS -H "Authorization: Bearer $TOKEN" -o "$ZONES/$tld.zone.gz.tmp" "$url" && mv "$ZONES/$tld.zone.gz.tmp" "$ZONES/$tld.zone.gz" \
-      || echo "  $tld 下载失败，沿用旧文件（若有）"
+    code="$(curl -sS -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -o "$ZONES/$tld.zone.gz.tmp" "$url" || echo 000)"
+    if [ "$code" = 200 ] && gzip -t "$ZONES/$tld.zone.gz.tmp" 2>/dev/null; then mv "$ZONES/$tld.zone.gz.tmp" "$ZONES/$tld.zone.gz"
+    else echo "  $tld 下载失败 HTTP $code（沿用旧文件，若有）：$(head -c 200 "$ZONES/$tld.zone.gz.tmp" 2>/dev/null | tr -d '\0')"; rm -f "$ZONES/$tld.zone.gz.tmp"; fi
   done
+  [ -n "${CHECK_ONLY:-}" ] && exit 0
 fi
 
 # 2) 抽取二级域名，与上次扫描过的做差集（首轮 seen 为空＝全量）
