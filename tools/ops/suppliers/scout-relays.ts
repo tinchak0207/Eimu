@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-const DB_PATH = join(ROOT, ".local/state/relay-scout/sites.json");
+const DB_PATH = process.env.RELAY_SCOUT_DB ?? join(ROOT, ".local/state/relay-scout/sites.json");
 const UA = "Mozilla/5.0 (compatible; relay-scout/1.0)";
 
 type Offer = {
