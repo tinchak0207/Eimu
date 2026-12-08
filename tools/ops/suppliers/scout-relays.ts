@@ -47,6 +47,7 @@ type Site = {
   lastOk: string;
   fails: number;
   source: string;
+  sources?: string[]; // 所有独立浮现过它的来源，coverage 估总数用
   offers: Offer[];
 };
 type Db = Record<string, Site>;
@@ -267,21 +268,21 @@ async function discover() {
   const days = Number(arg("days", "30"));
   const pages = Number(arg("pages", "5"));
   const seeds = arg("seeds");
-  const found = new Map<string, string>();
-  const add = (s: Set<string>, src: string) => { for (const o of s) if (!found.has(o)) found.set(o, src); };
+  const found = new Map<string, Set<string>>();
+  const add = (s: Set<string>, src: string) => { for (const o of s) (found.get(o) ?? found.set(o, new Set()).get(o)!).add(src); };
 
   add(await fromUrlscan(days, pages), "urlscan");
   add(await fromFofa(), "fofa");
   add(await fromShodan(), "shodan");
   add(await fromGithubLists(), "github");
   if (seeds) add(await fromSeeds(seeds, flag("crawl")), "seed");
-  for (const o of Object.keys(db)) if (!found.has(o)) found.set(o, db[o].source); // 老站复验
+  for (const o of Object.keys(db)) if (!found.has(o)) found.set(o, new Set()); // 老站复验（不计入来源）
 
   console.error(`候选 ${found.size}（库内已有 ${Object.keys(db).length}）`);
   let ok = 0, fresh = 0;
-  await pool([...found], 24, async ([origin, src]) => {
-    const s = await verify(origin, src, db[origin]);
-    if (s) { if (!db[origin]) fresh++; db[origin] = s; ok++; }
+  await pool([...found], 24, async ([origin, srcs]) => {
+    const s = await verify(origin, [...srcs][0] ?? "recheck", db[origin]);
+    if (s) { if (!db[origin]) fresh++; s.sources = [...new Set([...(db[origin]?.sources ?? [db[origin]?.source].filter(Boolean) as string[]), ...srcs])]; db[origin] = s; ok++; }
     else if (db[origin]) db[origin].fails++;
   });
   // 滚雪球：每一轮把新验证出的站点首页里的外链再验一遍，直到没有新站或达到 --hops
@@ -294,7 +295,7 @@ async function discover() {
     let n = 0;
     await pool(cand, 24, async (origin) => {
       const s2 = await verify(origin, "snowball", undefined);
-      if (s2) { db[origin] = s2; n++; fresh++; ok++; }
+      if (s2) { s2.sources = ["snowball"]; db[origin] = s2; n++; fresh++; ok++; }
     });
     if (!n) break;
   }
@@ -326,10 +327,78 @@ function rank() {
   console.error(`命中 ${rows.length} 条；同一 unit 才可比，用 --unit second|video|image|call|1M_in 过滤`);
 }
 
+
+// ---------- 全量扫：喂域名清单，逐个探 API 层指纹 ----------
+// 为什么要这条路：自定义过前端的站（如 v6k）首页没有 New API 字样、响应头也没有指纹，FOFA/Shodan/Censys 只索引 GET / ，搜不到。
+// 指纹只出现在 API 路径上：/api/status 带 x-new-api-version 头；/v1/models 无 key 回 401 {"error":{"type":"new_api_error"}} + x-oneapi-request-id。
+// 所以「0 遗留」= 枚举所有注册域名 / 证书域名（ICANN CZDS 区文件、CT 日志、被动 DNS），逐个主动探。清单自备，每行一个域名。
+async function fingerprint(host: string): Promise<string | null> {
+  for (const scheme of ["https", "http"]) {
+    const origin = `${scheme}://${host}`;
+    const r = await get(`${origin}/api/status`, 6000);
+    if (r) {
+      if (r.headers.get("x-new-api-version") || r.headers.get("x-oneapi-request-id")) return origin;
+      const t = await r.text().catch(() => "");
+      if (t.includes('"quota_per_unit"')) return origin;
+      if (r.status >= 200 && r.status < 500) {
+        // 站活着但 /api/status 被屏蔽：再用 /v1/models 的 401 指纹兜底
+        const m = await get(`${origin}/v1/models`, 6000);
+        const mt = m && m.status === 401 ? await m.text().catch(() => "") : "";
+        if (mt.includes("new_api_error") || mt.includes("one_api_error") || m?.headers.get("x-oneapi-request-id")) return origin;
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+async function sweep() {
+  const file = process.argv[3];
+  if (!file) return console.error("用法: sweep <域名清单文件，每行一个> [--conc 300]");
+  const hosts = [...new Set(readFileSync(file === "-" ? 0 : file, "utf8").split(/\r?\n/).map((l) => l.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter((h) => h.includes(".")))];
+  const db = loadDb();
+  let done = 0, hit = 0;
+  const tick = setInterval(() => console.error(`  ${done}/${hosts.length} 命中 ${hit}`), 15000);
+  await pool(hosts, Number(arg("conc", "300")), async (h) => {
+    const origin = await fingerprint(h);
+    done++;
+    if (!origin) return;
+    const s = await verify(origin, "sweep", db[origin]);
+    // 指纹中但价目不公开（pricing 要登录）：也记一条空报价站，标记需人工拿价
+    const rec: Site = s ?? { origin, name: "", version: "", rate: 7.3, register: true, firstSeen: new Date().toISOString(), lastOk: new Date().toISOString(), fails: 0, source: "sweep", offers: [] };
+    rec.sources = [...new Set([...(db[origin]?.sources ?? []), "sweep"])];
+    db[origin] = rec;
+    hit++;
+  });
+  clearInterval(tick);
+  saveDb(db);
+  console.error(`扫 ${hosts.length} 域名，命中 ${hit}，库共 ${Object.keys(db).length} 站（其中价目不公开 ${Object.values(db).filter((x) => !x.offers.length).length}）`);
+}
+
+// ---------- 覆盖率：捕获—再捕获 ----------
+// 两个互相独立的来源 A、B，各找到 nA、nB 个站，重合 m 个 ⇒ 总数 ≈ nA·nB/m（Lincoln–Petersen）。
+// 来源越不独立估计越偏低，所以这是下限；只有「全量扫」那条路和别的来源比才接近独立。
+function coverage() {
+  const sites = Object.values(loadDb());
+  const by = new Map<string, Set<string>>();
+  for (const s of sites) for (const src of s.sources ?? [s.source]) (by.get(src) ?? by.set(src, new Set()).get(src)!).add(s.origin);
+  const names = [...by.keys()];
+  console.log(`库 ${sites.length} 站；来源：${names.map((n) => `${n}=${by.get(n)!.size}`).join(" ")}`);
+  console.log(`只被一个来源找到的站：${sites.filter((s) => (s.sources ?? [s.source]).length === 1).length}（这类越多，漏掉的越多）`);
+  for (let i = 0; i < names.length; i++)
+    for (let j = i + 1; j < names.length; j++) {
+      const a = by.get(names[i])!, b = by.get(names[j])!;
+      const m = [...a].filter((x) => b.has(x)).length;
+      console.log(`${names[i]} × ${names[j]}：重合 ${m}${m >= 5 ? `，估总数 ≈ ${Math.round((a.size * b.size) / m)}，当前覆盖 ≈ ${Math.round((sites.length / ((a.size * b.size) / m)) * 100)}%` : "（重合太少，估不出）"}`);
+    }
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "discover") await discover();
   else if (cmd === "rank") rank();
-  else console.error("用法: discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
+  else if (cmd === "sweep") await sweep();
+  else if (cmd === "coverage") coverage();
+  else console.error("用法: sweep <域名清单> | coverage | discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
 }
 main();
