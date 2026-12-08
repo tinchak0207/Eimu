@@ -335,16 +335,17 @@ function rank() {
 async function fingerprint(host: string): Promise<string | null> {
   for (const scheme of ["https", "http"]) {
     const origin = `${scheme}://${host}`;
-    const r = await get(`${origin}/api/status`, 6000);
+    const r = await get(`${origin}/api/status`, Number(arg("fast", "3000"))); // 死站快速放手：吞吐 ≈ 并发 / 平均耗时，死站占槽越久越慢
     if (r) {
-      if (r.headers.get("x-new-api-version") || r.headers.get("x-oneapi-request-id")) return origin;
+      const final = new URL(r.url || origin).origin; // 跟随跳转后的真身，apex→www 不重复记
+      if (r.headers.get("x-new-api-version") || r.headers.get("x-oneapi-request-id")) return final;
       const t = await r.text().catch(() => "");
-      if (t.includes('"quota_per_unit"')) return origin;
+      if (t.includes('"quota_per_unit"')) return final;
       if (r.status >= 200 && r.status < 500) {
         // 站活着但 /api/status 被屏蔽：再用 /v1/models 的 401 指纹兜底
         const m = await get(`${origin}/v1/models`, 6000);
         const mt = m && m.status === 401 ? await m.text().catch(() => "") : "";
-        if (mt.includes("new_api_error") || mt.includes("one_api_error") || m?.headers.get("x-oneapi-request-id")) return origin;
+        if (mt.includes("new_api_error") || mt.includes("one_api_error") || m?.headers.get("x-oneapi-request-id")) return final;
         return null;
       }
     }
@@ -354,21 +355,34 @@ async function fingerprint(host: string): Promise<string | null> {
 
 async function sweep() {
   const file = process.argv[3];
-  if (!file) return console.error("用法: sweep <域名清单文件，每行一个> [--conc 300]");
-  const hosts = [...new Set(readFileSync(file === "-" ? 0 : file, "utf8").split(/\r?\n/).map((l) => l.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter((h) => h.includes(".")))];
+  if (!file) return console.error("用法: sweep <域名清单，每行一个> [--conc 300] [--shard k/n] [--prefixes www,api,ai,gateway,newapi] [--fast 3000]");
+  let hosts = [...new Set(readFileSync(file === "-" ? 0 : file, "utf8").split(/\r?\n/).map((l) => l.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter((h) => h.includes(".")))];
+  const sh = arg("shard"); // 多机/分批：--shard 0/4 只处理 index%4==0
+  if (sh) { const [k, n] = sh.split("/").map(Number); hosts = hosts.filter((_, i) => i % n === k); }
+  // 区文件只有二级域名，中转站多挂在子域名（api./gateway./ai.…）：二级域名只要「有任何响应」就再探这些前缀，死域名不放大
+  const prefixes = (arg("prefixes", "www,api,ai,gateway,newapi") ?? "").split(",").filter(Boolean);
   const db = loadDb();
   let done = 0, hit = 0;
-  const tick = setInterval(() => console.error(`  ${done}/${hosts.length} 命中 ${hit}`), 15000);
-  await pool(hosts, Number(arg("conc", "300")), async (h) => {
-    const origin = await fingerprint(h);
-    done++;
-    if (!origin) return;
+  const t0 = Date.now();
+  const tick = setInterval(() => { console.error(`  ${done}/${hosts.length} 命中 ${hit} ${(done / ((Date.now() - t0) / 1000)).toFixed(0)}/s`); saveDb(db); }, 15000);
+  const record = async (origin: string) => {
     const s = await verify(origin, "sweep", db[origin]);
     // 指纹中但价目不公开（pricing 要登录）：也记一条空报价站，标记需人工拿价
     const rec: Site = s ?? { origin, name: "", version: "", rate: 7.3, register: true, firstSeen: new Date().toISOString(), lastOk: new Date().toISOString(), fails: 0, source: "sweep", offers: [] };
     rec.sources = [...new Set([...(db[origin]?.sources ?? []), "sweep"])];
     db[origin] = rec;
     hit++;
+  };
+  await pool(hosts, Number(arg("conc", "300")), async (h) => {
+    const origin = await fingerprint(h);
+    if (origin) await record(origin);
+    if (h.split(".").length === 2 && prefixes.length && (origin || (await get(`https://${h}/`, 2500)) || (await get(`http://${h}/`, 2500)))) {
+      for (const p of prefixes) {
+        const o2 = await fingerprint(`${p}.${h}`);
+        if (o2) await record(o2);
+      }
+    }
+    done++;
   });
   clearInterval(tick);
   saveDb(db);
