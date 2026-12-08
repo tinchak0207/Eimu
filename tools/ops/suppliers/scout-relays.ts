@@ -37,7 +37,7 @@ type Offer = {
   note: string;
   groups: string[];
   grp?: string; // 计价所用分组；非 default 时展示
-  conf?: "ok" | "est" | "suspect"; // est=由 token 价按 720p≈21600 tok/s 估算；suspect=占位价/公益倍率，默认不参与排名
+  conf?: "ok" | "est" | "suspect" | "free"; // est=由 token 价按 720p≈21600 tok/s 估算；suspect=占位价/公益倍率，默认不参与排名
 };
 type Site = {
   origin: string;
@@ -299,7 +299,8 @@ function parseOffers(pr: any, rate: number): Offer[] {
     if (!o) continue;
     // 占位/特殊倍率：视频按次价低得离谱（实际按 token 结算）、公益/free 分组倍率 <0.02
     if (isVideo && o.unit === "call" && o.cny < 0.5) o.conf = "suspect";
-    if (gr < 0.02) o.conf = "suspect";
+    if (gr === 0) o.conf = "free"; // 分组倍率 0＝免费池（常有额度/限速），单列
+    else if (gr < 0.02) o.conf = "suspect";
     if (o.unit === "1M_in" && o.cny < 0.001) o.conf = "suspect"; // :free / 免费占位
     offers.push(o);
   }
@@ -481,10 +482,11 @@ function coverage() {
 
 // ---------- 目标模型盯盘 ----------
 // 每个目标：正则（匹配模型名或描述）+ 可比单位。同一单位才排名；价格已折人民币（含 group 倍率与站点充值汇率）。
-const TARGETS: { name: string; re: RegExp; must?: RegExp }[] = [
+const TARGETS: { name: string; re: RegExp; unitOnly?: string[] }[] = [
   { name: "Gemini 4", re: /gemini[-_.\s]*4(?!\d)/i },
   { name: "Seedance 2.5", re: /(seedance|seadance|seadanco|doubao-seed\w*|\bsd)[-_.\s]*2[-_.]?5/i },
-  { name: "GPT Image 2.5/2.6", re: /gpt[-_.\s]*image[-_.\s]*2[-_.]?[56]/i },
+  { name: "GPT Image 2/2.5/2.6", re: /gpt[-_.\s]*image[-_.\s]*2/i }, // 不少站把 2.5/2.6 路由到同一后端，名字写 gpt-image-2
+  { name: "Gemini（任意型号，按次/按张）", re: /gemini/i, unitOnly: ["call", "image"] },
   { name: "DeepSeek V4.1 Flash(1017)", re: /deepseek.*(v?4[-_.]?1).*flash|deepseek.*flash.*(v?4[-_.]?1)/i },
 ];
 
@@ -493,8 +495,9 @@ function watch() {
   const sites = Object.values(loadDb()).filter((s) => s.fails < 3);
   for (const t of TARGETS) {
     const all = sites.flatMap((s) => s.offers.filter((o) => t.re.test(o.model) || t.re.test(o.note)).map((o) => ({ s, o })));
-    const rows = flag("all") ? all : all.filter((r) => r.o.conf !== "suspect");
-    console.log(`\n== ${t.name}：可信 ${rows.length} 条 / ${new Set(rows.map((r) => r.s.origin)).size} 站（另有 ${all.length - rows.length} 条占位价或公益倍率已隐藏，--all 查看）`);
+    const free = all.filter((r) => r.o.conf === "free" && (!t.unitOnly || t.unitOnly.includes(r.o.unit)));
+    const rows = (flag("all") ? all.filter((r) => r.o.conf !== "free") : all.filter((r) => r.o.conf !== "suspect" && r.o.conf !== "free")).filter((r) => !t.unitOnly || t.unitOnly.includes(r.o.unit));
+    console.log(`\n== ${t.name}：可信 ${rows.length} 条 / ${new Set(rows.map((r) => r.s.origin)).size} 站（另有 ${all.length - rows.length - free.length} 条占位价/公益倍率已隐藏，--all 查看；免费池 ${new Set(free.map((r) => r.s.origin)).size} 站${free.length ? "：" + [...new Set(free.map((r) => r.s.origin))].slice(0, 3).join(" ") : ""}）`);
     const byUnit = new Map<string, typeof rows>();
     for (const r of rows) (byUnit.get(r.o.unit) ?? byUnit.set(r.o.unit, []).get(r.o.unit)!).push(r);
     for (const [unit, rs] of [...byUnit].sort((a, b) => b[1].length - a[1].length)) {
@@ -508,12 +511,95 @@ function watch() {
   }
 }
 
+// ---------- CT 日志 tailer：不依赖 ICANN 的全量枚举 ----------
+// 任何上了 HTTPS 的站，证书都会写进公开 CT 日志（含子域名；LE 证书 90 天一换，长跑 60 天≈覆盖全部在线站）。
+// 直接读日志 get-entries，从证书字节里抽 dNSName，去重后用 API 层指纹快速探测。certstream 公共服务实测只连不推数据，不用。
+//   ct [argon|nimbus|sabre|<日志URL>] [--minutes 5] [--back 200000] [--conc 200] [--workers 4]
+const CT_LOGS: Record<string, string> = {
+  argon: "https://ct.googleapis.com/logs/us1/argon2026h2",
+  nimbus: "https://ct.cloudflare.com/logs/nimbus2026",
+  sabre: "https://sabre2026h2.ct.sectigo.com",
+};
+const CA_NOISE = /(lencr\.org|letsencrypt|digicert|sectigo|globalsign|pki\.goog|ssl\.com|comodoca|identrust|amazontrust|usertrust|google\.com$|microsoft|trustasia|certum|entrust|buypass|zerossl|actalis|ocsp|crl\.|\.pki\.|geotrust|thawte|godaddy|starfieldtech)/i;
+const NAME_RE = /[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+\.[a-z]{2,24}|[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.[a-z]{2,24}/g;
+
+function namesFromLeaf(b64: string): string[] {
+  const text = Buffer.from(b64, "base64").toString("latin1").toLowerCase();
+  const out: string[] = [];
+  for (const m of text.matchAll(NAME_RE)) {
+    const n = m[0];
+    if (n.length < 5 || CA_NOISE.test(n) || /^\d+(\.\d+)+$/.test(n)) continue;
+    out.push(n);
+  }
+  return out;
+}
+
+async function ct() {
+  const preset = process.argv[3] && !process.argv[3].startsWith("--") ? process.argv[3] : "argon";
+  const base = CT_LOGS[preset] ?? preset;
+  const minutes = Number(arg("minutes", "5"));
+  const conc = Number(arg("conc", "200"));
+  const workers = Number(arg("workers", "4"));
+  const sth: any = await getJson(`${base}/ct/v1/get-sth`);
+  if (!sth?.tree_size) return console.error(`读不到 ${base}/ct/v1/get-sth`);
+  const posFile = join(dirname(DB_PATH), `ct-${preset.replace(/\W+/g, "_")}.pos`);
+  const saved = existsSync(posFile) ? Number(readFileSync(posFile, "utf8")) : 0;
+  // 落后太多就跳到近端：只追最近 --back 条，避免被几十亿的历史拖住
+  let pos = Math.max(saved, sth.tree_size - Number(arg("back", "200000")));
+  const db = loadDb();
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  const deadline = Date.now() + minutes * 60_000;
+  let entries = 0, probed = 0, hit = 0, fetchErr = 0;
+  const t0 = Date.now();
+  const tick = setInterval(() => { console.error(`  [${((Date.now() - t0) / 1000).toFixed(0)}s] 证书条目 ${entries}  去重域名 ${seen.size}  已探 ${probed}  队列 ${queue.length}  命中 ${hit}  拉取失败 ${fetchErr}`); saveDb(db); }, 15000);
+
+  const fetchWorker = async () => {
+    while (Date.now() < deadline) {
+      if (queue.length > 20000) { await new Promise((r) => setTimeout(r, 500)); continue; } // 探测跟不上就别再拉
+      const start = pos; pos += 256;
+      const d = await getJson(`${base}/ct/v1/get-entries?start=${start}&end=${start + 255}`);
+      if (!d?.entries) { fetchErr++; pos = Math.min(pos, start); await new Promise((r) => setTimeout(r, 1500)); continue; }
+      if (d.entries.length < 256) pos = start + d.entries.length; // 日志限制单次条数：接着实际返回的位置往后拉
+      for (const e of d.entries) {
+        entries++;
+        for (const n of namesFromLeaf(e.leaf_input)) {
+          if (seen.has(n)) continue;
+          seen.add(n);
+          if (!db[`https://${n}`]) queue.push(n);
+        }
+      }
+    }
+  };
+  const probeWorker = async () => {
+    while (Date.now() < deadline || queue.length) {
+      const h = queue.pop(); // 后进先出：先探最新的
+      if (!h) { if (Date.now() >= deadline) break; await new Promise((r) => setTimeout(r, 200)); continue; }
+      probed++;
+      const origin = await fingerprint(h);
+      if (!origin) continue;
+      const s = await verify(origin, "ct", db[origin]);
+      const rec: Site = s ?? { origin, name: "", version: "", rate: 7.3, register: true, firstSeen: new Date().toISOString(), lastOk: new Date().toISOString(), fails: 0, source: "ct", offers: [] };
+      rec.sources = [...new Set([...(db[origin]?.sources ?? []), "ct"])];
+      if (!db[origin]) console.error(`  ★ 新站 ${origin} ${rec.name} 报价${rec.offers.length}`);
+      db[origin] = rec; hit++;
+    }
+  };
+  await Promise.all([...Array.from({ length: workers }, fetchWorker), ...Array.from({ length: conc }, probeWorker)]);
+  clearInterval(tick);
+  writeFileSync(posFile, String(pos));
+  saveDb(db);
+  const secs = (Date.now() - t0) / 1000;
+  console.error(`CT ${preset}：${secs.toFixed(0)}s 读 ${entries} 条证书（${(entries / secs).toFixed(0)}/s），去重域名 ${seen.size}，探测 ${probed}（${(probed / secs).toFixed(0)}/s），命中 ${hit}；库共 ${Object.keys(db).length} 站`);
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "discover") await discover();
   else if (cmd === "rank") rank();
   else if (cmd === "sweep") await sweep();
   else if (cmd === "watch") watch();
+  else if (cmd === "ct") await ct();
   else if (cmd === "hunt") { await discover(); watch(); } // 一条龙：发现 → 验证 → 目标盯盘，cron 直接调这个
   else if (cmd === "coverage") coverage();
   else console.error("用法: sweep <域名清单> | coverage | discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
