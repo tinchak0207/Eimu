@@ -523,6 +523,10 @@ const CT_LOGS: Record<string, string> = {
 const CA_NOISE = /(lencr\.org|letsencrypt|digicert|sectigo|globalsign|pki\.goog|ssl\.com|comodoca|identrust|amazontrust|usertrust|google\.com$|microsoft|trustasia|certum|entrust|buypass|zerossl|actalis|ocsp|crl\.|\.pki\.|geotrust|thawte|godaddy|starfieldtech)/i;
 const NAME_RE = /[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+\.[a-z]{2,24}|[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.[a-z]{2,24}/g;
 
+// 关键词预过滤：实测不过滤时 2.3 万个随机域名命中 0（中转站占全部域名比例极低）。已知库里 3/4 的站在 api./gateway./ai./newapi./llm. 等子域上。
+// 代价：apex 名里没有关键词的站（如 v6k.top）会被漏，要靠 --filter none 的全量路线（VPS 上长跑）补。
+const KEY_RE = /(^|[.-])(ai|api|apis|gpt|gpts|llm|claude|gemini|deepseek|gateway|newapi|new-api|oneapi|one-api|router|relay|proxy|openai|chatgpt|aigc|token|key|pro|v1|model|models|nano|banana|sora|seedance|midjourney|mj)([.-]|\d|$)|api|gpt|llm|claude|gemini|deepseek|gateway|router|relay|openai|aigc|token/i;
+
 function namesFromLeaf(b64: string): string[] {
   const text = Buffer.from(b64, "base64").toString("latin1").toLowerCase();
   const out: string[] = [];
@@ -539,7 +543,8 @@ async function ct() {
   const base = CT_LOGS[preset] ?? preset;
   const minutes = Number(arg("minutes", "5"));
   const conc = Number(arg("conc", "200"));
-  const workers = Number(arg("workers", "4"));
+  const workers = Number(arg("workers", "12"));
+  const filterOn = arg("filter", "relay") !== "none";
   const sth: any = await getJson(`${base}/ct/v1/get-sth`);
   if (!sth?.tree_size) return console.error(`读不到 ${base}/ct/v1/get-sth`);
   const posFile = join(dirname(DB_PATH), `ct-${preset.replace(/\W+/g, "_")}.pos`);
@@ -557,22 +562,26 @@ async function ct() {
   const fetchWorker = async () => {
     while (Date.now() < deadline) {
       if (queue.length > 20000) { await new Promise((r) => setTimeout(r, 500)); continue; } // 探测跟不上就别再拉
-      const start = pos; pos += 256;
-      const d = await getJson(`${base}/ct/v1/get-entries?start=${start}&end=${start + 255}`);
-      if (!d?.entries) { fetchErr++; pos = Math.min(pos, start); await new Promise((r) => setTimeout(r, 1500)); continue; }
-      if (d.entries.length < 256) pos = start + d.entries.length; // 日志限制单次条数：接着实际返回的位置往后拉
-      for (const e of d.entries) {
-        entries++;
-        for (const n of namesFromLeaf(e.leaf_input)) {
-          if (seen.has(n)) continue;
-          seen.add(n);
-          if (!db[`https://${n}`]) queue.push(n);
+      const start = pos; pos += 256; // 每个 worker 独占一个 256 区间，日志单次少返回就在区间内补读，不回退共享游标（否则重复读）
+      let cur = start;
+      while (cur < start + 256 && Date.now() < deadline) {
+        const d = await getJson(`${base}/ct/v1/get-entries?start=${cur}&end=${start + 255}`);
+        if (!d?.entries?.length) { fetchErr++; await new Promise((r) => setTimeout(r, 1500)); continue; }
+        for (const e of d.entries) {
+          entries++;
+          for (const n of namesFromLeaf(e.leaf_input)) {
+            if (seen.has(n)) continue;
+            seen.add(n);
+            if (filterOn && !KEY_RE.test(n)) continue;
+            if (!db[`https://${n}`]) queue.push(n);
+          }
         }
+        cur += d.entries.length;
       }
     }
   };
   const probeWorker = async () => {
-    while (Date.now() < deadline || queue.length) {
+    while (Date.now() < deadline || (queue.length && Date.now() < deadline + 30_000)) { // 到点后最多再排水 30 秒
       const h = queue.pop(); // 后进先出：先探最新的
       if (!h) { if (Date.now() >= deadline) break; await new Promise((r) => setTimeout(r, 200)); continue; }
       probed++;
