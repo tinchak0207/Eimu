@@ -186,6 +186,7 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.getcwd(), "out", name + ".b
 | B站中文影音／GitHub 开源专案／Reddit 英文社群口碑 | `search_aggregate`（平台站内，**必须指名平台**；英文平台用英文关键词） |
 | 某一页的全文 | `smart_search` intent=`page` |
 | 某程式库／框架的官方文档 | `smart_search` intent=`docs` |
+| 选品／比价／找货源／1688 同款（淘宝、拼多多、闲鱼、1688 价格） | `skill product-sourcing`（编排；按席位实际工具选路，缺的如实降级） |
 
 - `search_aggregate` **只**涵盖 bilibili／github／reddit 三个平台的**站内**内容，不涵盖通用网页；其 `platforms` 默认值 `bilibili,github` 只是预设值，**不代表查询涵盖这两个平台**。人物／新闻／公司／概念类查询丢进平台工具＝搜索系统白跑（实例：查「澳门 陈天泽」人物名、只给 `platforms=bilibili`，会回一堆澳门交通／观光影片，与人物全无关系）。
 - **除非用户明确要求某平台（B站／GitHub／Reddit）的站内内容，否则不要先挑平台工具**；通用网页一律先 `search_web`（经 `subagent_dispatch` 派研究子代理执行）。
