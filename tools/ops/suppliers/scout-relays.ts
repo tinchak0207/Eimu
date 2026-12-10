@@ -262,8 +262,9 @@ const TOK_PER_SEC: Record<string, number> = { "480": 9600, "720": 21600, "1080":
 /** 解析 new-api 的 billing_expr（tiered_expr）。返回 USD 口径（未乘 group 倍率）。 */
 function parseExpr(expr: string): { unit: string; usd: number; outUsd?: number; est?: boolean; tokPerS?: number } | null {
   // a) u("seconds"|"video_count"|…) * N
-  const u = expr.match(/u\("(\w+)"\)\s*\*\s*([\d.]+)(?!\s*\/\s*1000000)/);
-  if (u && UNIT_MAP[u[1]]) return { unit: UNIT_MAP[u[1]], usd: Number(u[2]) };
+  // 系数为 0 的项（如 `seconds*0 + video_count*5` 的 seconds*0）是「该维度不计费」，不是免费，必须跳过
+  const us = [...expr.matchAll(/u\("(\w+)"\)\s*\*\s*([\d.]+)(?!\s*\/\s*1000000)/g)].filter((x) => UNIT_MAP[x[1]] && Number(x[2]) > 0);
+  if (us.length) return { unit: UNIT_MAP[us[0][1]], usd: Number(us[0][2]) };
   // b) u("tokens") * A / 1000000 [/ 汇率]：A 为每百万 token 价（USD；若带 /7.3 则 A 是人民币）
   const tiers = [...expr.matchAll(/tier\("([^"]*)",\s*u\("tokens"\)\s*\*\s*([\d.]+)\s*\/\s*1000000(?:\s*\/\s*([\d.]+))?\)/g)];
   if (tiers.length) {
