@@ -702,7 +702,7 @@ function watch() {
       console.log(`  [${unit}]`);
       for (const { s, o } of rs.slice(0, top)) {
         const mark = /1017|10月17/.test(o.model + o.note) ? " ★1017" : "";
-        console.log(`   ¥${o.cny.toFixed(4).padStart(9)}${o.outCny ? ` (out ¥${o.outCny.toFixed(2)})` : ""}  ${o.model}  ${s.origin}${o.grp && o.grp !== "default" ? ` [组:${o.grp}]` : ""}${o.conf === "est" ? " [token估算]" : ""}${s.usdRate && s.disp !== "USD" && Math.abs(s.usdRate - s.rate) > 0.01 ? ` [币种存疑:充值价${s.rate}≠显示汇率${s.usdRate}，实付可能×${(s.usdRate / s.rate).toFixed(1)}]` : ""}${s.register ? "" : " [关注册]"}${mark}  ${o.note.slice(0, 40)}`);
+        console.log(`   ¥${o.cny.toFixed(4).padStart(9)}${o.outCny ? ` (out ¥${o.outCny.toFixed(2)})` : ""}  ${o.model}  ${s.origin}${o.grp && o.grp !== "default" ? ` [组:${o.grp}]` : ""}${o.conf === "est" ? " [token估算]" : ""}${s.usdRate && s.disp !== "USD" && Math.abs(s.usdRate - s.rate) > 0.01 ? ` [币种存疑:充值价${s.rate}≠显示汇率${s.usdRate}，实付可能×${(s.usdRate / s.rate).toFixed(1)}]` : ""}${s.disp === "USD" ? " [显示USD，充值价" + s.rate + "：实付币种待核，¥可能×7.2]" : ""}${s.register ? "" : " [关注册]"}${mark}  ${o.note.slice(0, 40)}`);
       }
     }
   }
