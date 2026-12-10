@@ -21,6 +21,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import dns from "node:dns";
+import http2 from "node:http2";
 import tls from "node:tls";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -456,9 +457,12 @@ function rawGet(ip: string, host: string, ms: number): Promise<Raw> {
     let timer: NodeJS.Timeout;
     const fin = (v: Raw) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); resolve(v); };
     const sock = tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] }, () => {
+      clearTimeout(hsTimer);
       sock.write(`GET /api/status HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: ${UA}\r\nAccept: application/json\r\nConnection: close\r\n\r\n`);
     });
     timer = setTimeout(() => fin({ alive: headerEnd >= 0, hit: false }), ms);
+    // 握手单独限时：不响应的 443 占槽时间决定吞吐，默认 1.5s 内没握手完就放手（总时限 ms 只管已握手的慢站）
+    const hsTimer = setTimeout(() => fin({ alive: false, hit: false }), Number(arg("hs", "1500")));
     sock.setEncoding("latin1");
     sock.on("error", () => fin({ alive: headerEnd >= 0, hit: false }));
     sock.on("end", () => fin({ alive: headerEnd >= 0, hit: /"quota_per_unit"/.test(buf) }));
@@ -492,6 +496,72 @@ class Sem {
   release() { const x = this.q.shift(); if (x) x(); else this.n++; }
 }
 
+// ---------- DoH 解析器 ----------
+// 实测（2026-12-10）：容器的 UDP DNS 在 20 并发就 31% 超时、1000 并发 96% 超时，旧版 sweep 因此把大多数域名当「不存在」丢掉（区文件里其实 86% 能解析）。
+// DoH 走 443：Google ≈1000/s、Cloudflare ≈300/s（再高被限流）。两家轮询，失败换另一家重试；仍失败的域名记入重试文件，绝不静默当作不存在。
+type Prov = { name: string; host: string; path: (n: string) => string; sessions: (http2.ClientHttp2Session | null)[]; sem: Sem; rr: number };
+const mkProv = (name: string, host: string, path: (n: string) => string, nconn: number, cap: number): Prov => ({ name, host, path, sessions: Array(nconn).fill(null), sem: new Sem(cap), rr: 0 });
+function sess(p: Prov): http2.ClientHttp2Session {
+  const i = p.rr++ % p.sessions.length;
+  let c = p.sessions[i];
+  if (!c || c.closed || c.destroyed) {
+    c = http2.connect(`https://${p.host}`);
+    c.on("error", () => { p.sessions[i] = null; });
+    c.on("close", () => { p.sessions[i] = null; });
+    c.on("goaway", () => { p.sessions[i] = null; });
+    c.unref?.();
+    p.sessions[i] = c;
+  }
+  return c;
+}
+type Dns = { rc: "OK" | "NXDOMAIN" | "NOA" | "FAIL"; ip?: string };
+async function dohOnce(p: Prov, name: string): Promise<Dns> {
+  await p.sem.acquire();
+  try {
+    return await new Promise<Dns>((resolve) => {
+      let done = false, body = "";
+      const fin = (v: Dns) => { if (!done) { done = true; clearTimeout(to); resolve(v); } };
+      const to = setTimeout(() => { try { r.close(); } catch {} fin({ rc: "FAIL" }); }, 5000);
+      let r: http2.ClientHttp2Stream;
+      try { r = sess(p).request({ ":path": p.path(name), accept: "application/dns-json" }); } catch { clearTimeout(to); return resolve({ rc: "FAIL" }); }
+      r.on("response", (h) => { if (h[":status"] !== 200) { try { r.close(); } catch {} fin({ rc: "FAIL" }); } });
+      r.setEncoding("utf8");
+      r.on("data", (d) => { body += d; });
+      r.on("error", () => fin({ rc: "FAIL" }));
+      r.on("end", () => {
+        try {
+          const j = JSON.parse(body);
+          if (j.Status === 3) return fin({ rc: "NXDOMAIN" });
+          if (j.Status !== 0) return fin({ rc: "FAIL" }); // SERVFAIL 等：换一家再问
+          const a = (j.Answer ?? []).find((x: any) => x.type === 1);
+          fin(a ? { rc: "OK", ip: a.data } : { rc: "NOA" });
+        } catch { fin({ rc: "FAIL" }); }
+      });
+    });
+  } finally { p.sem.release(); }
+}
+let PROVS: Prov[] | null = null;
+const dnsStats = { ok: 0, nx: 0, noa: 0, fail: 0 };
+async function resolveDoh(name: string): Promise<string | null | "FAIL"> {
+  PROVS ??= [
+    mkProv("google", "dns.google", (n) => `/resolve?name=${n}&type=A`, 8, Number(arg("doh-google", "700"))),
+    mkProv("cloudflare", "cloudflare-dns.com", (n) => `/dns-query?name=${n}&type=A`, 4, Number(arg("doh-cf", "200"))),
+  ];
+  // 按名字哈希选首选，另一家兜底；总共最多 3 次尝试
+  const h = name.length + name.charCodeAt(0);
+  const order = [PROVS[h % 2], PROVS[(h + 1) % 2], PROVS[h % 2]];
+  for (const p of order) {
+    const r = await dohOnce(p, name);
+    if (r.rc === "OK") { dnsStats.ok++; return r.ip!; }
+    if (r.rc === "NXDOMAIN") { dnsStats.nx++; return null; }
+    if (r.rc === "NOA") { dnsStats.noa++; return null; }
+  }
+  dnsStats.fail++;
+  return "FAIL";
+}
+// 已核实的停放落地页 IP（verify.hn / afternic 下抽样 14/14 都落在这两个）；解析到这里的不再握手
+const PARK_IPS = new Set(["13.248.169.48", "76.223.54.146"]);
+
 async function sweep() {
   const file = process.argv[3];
   if (!file) return console.error("用法: sweep <域名清单，每行一个> [--conc 3000] [--tls 1200] [--procs 4] [--shard k/n] [--engine raw|fetch] [--prefixes api,ai] [--fast 3000]");
@@ -506,7 +576,7 @@ async function sweep() {
   const db = loadDb();
   let done = 0, hit = 0, resolved = 0, alive = 0;
   const t0 = Date.now();
-  const tick = setInterval(() => { console.error(`  ${done}/${hosts.length} 解析成功 ${resolved} 有响应 ${alive} 命中 ${hit} ${(done / ((Date.now() - t0) / 1000)).toFixed(0)}/s`); saveDb(db); }, 15000);
+  const tick = setInterval(() => { console.error(`  ${done}/${hosts.length} 解析成功 ${resolved} DNS失败 ${dnsStats.fail} 有响应 ${alive} 命中 ${hit} ${(done / ((Date.now() - t0) / 1000)).toFixed(0)}/s`); saveDb(db); }, 15000);
   const record = async (origin: string) => {
     const s = await verify(origin, "sweep", db[origin]);
     // 指纹中但价目不公开（pricing 要登录）：也记一条空报价站，标记需人工拿价
@@ -516,13 +586,19 @@ async function sweep() {
     db[origin] = rec;
     hit++;
   };
-  const tlsSem = new Sem(Number(arg("tls", "1200")));
+  const dnsMode = arg("dns", "doh"); // doh | system
+  const failList: string[] = [];
+  let parked = 0;
+  const tlsSem = new Sem(Number(arg("tls", "3000")));
   const ms = Number(arg("fast", "3000"));
   const seenRedirect = new Set<string>();
   // 返回：是否有响应（用于决定要不要放大子域前缀）
   const probeRaw = async (h: string, depth = 0): Promise<boolean> => {
-    const ip = await resolve4(h);
+    const ip0 = dnsMode === "doh" ? await resolveDoh(h) : await resolve4(h);
+    if (ip0 === "FAIL") { failList.push(h); return false; }
+    const ip = ip0;
     if (!ip) return false;
+    if (PARK_IPS.has(ip)) { parked++; return false; }
     resolved++;
     await tlsSem.acquire();
     let r: Raw;
@@ -532,7 +608,7 @@ async function sweep() {
     if (r.redirect && depth < 1 && !seenRedirect.has(r.redirect)) { seenRedirect.add(r.redirect); await probeRaw(r.redirect, depth + 1); } // apex → www 之类
     return r.alive;
   };
-  await pool(hosts, Number(arg("conc", engine === "raw" ? "3000" : "600")), async (h) => {
+  await pool(hosts, Number(arg("conc", engine === "raw" ? "4000" : "600")), async (h) => {
     if (engine === "raw") {
       const live = await probeRaw(h);
       if (live && h.split(".").length === 2) for (const p of prefixes) await probeRaw(`${p}.${h}`);
@@ -544,6 +620,12 @@ async function sweep() {
   });
   clearInterval(tick);
   saveDb(db);
+  if (failList.length) {
+    const ff = join(dirname(DB_PATH), `dns-fail.${process.pid}.txt`);
+    writeFileSync(ff, failList.join("\n") + "\n");
+    console.error(`DNS 三次仍失败 ${failList.length} 个，已写入 ${ff}（重跑 sweep 这个文件即可补扫）`);
+  }
+  console.error(`DNS 统计：成功 ${dnsStats.ok} 不存在 ${dnsStats.nx} 无A记录 ${dnsStats.noa} 失败 ${dnsStats.fail}；停放IP跳过 ${parked}`);
   console.error(`扫 ${hosts.length} 域名（解析成功 ${resolved}，有响应 ${alive}），命中 ${hit}，${(hosts.length / ((Date.now() - t0) / 1000)).toFixed(0)}/s，库共 ${Object.keys(db).length} 站（其中价目不公开 ${Object.values(db).filter((x) => !x.offers.length).length}）`);
 }
 

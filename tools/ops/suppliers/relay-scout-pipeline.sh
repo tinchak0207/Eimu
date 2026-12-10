@@ -12,7 +12,7 @@
 #   3. crontab：  17 3 * * *  flock -n /tmp/relay-scout.lock /root/relay-scout/relay-scout-pipeline.sh >> /root/relay-scout/pipeline.log 2>&1
 #
 # 排障：CHECK_ONLY=1 ./relay-scout-pipeline.sh（只认证+列区+HEAD，不下载）
-# 可调：RELAY_SCOUT_HOME（默认脚本所在目录）、SKIP_DOWNLOAD=1（只重跑处理，不连 CZDS）、PART_LINES（分片行数，默认 200000）
+# 可调：RELAY_SCOUT_HOME（默认脚本所在目录）、SKIP_DOWNLOAD=1（只重跑处理，不连 CZDS）、PART_LINES（分片行数，默认 50000）、TIERS（默认 "1 2"，加 3 才扫停放档）、SWEEP_ARGS
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +21,7 @@ ENV_FILE="${RELAY_SCOUT_ENV:-/etc/relay-scout.env}"
 [ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
 CONC="${CONC:-500}"
 PREFIXES="${PREFIXES:-www,api,ai,gateway,newapi}"
-PART_LINES="${PART_LINES:-200000}"
+PART_LINES="${PART_LINES:-50000}"
 SCOUT="$HERE/scout-relays.ts"
 export UV_THREADPOOL_SIZE=128   # Node 默认 4 个解析线程，是全量扫的第一瓶颈
 
@@ -56,31 +56,42 @@ if [ -z "${SKIP_DOWNLOAD:-}" ]; then
   [ -n "${CHECK_ONLY:-}" ] && exit 0
 fi
 
-# 2) 抽取二级域名，与上次扫描过的做差集（首轮 seen 为空＝全量）
+# 2) 按 NS 分档并与上次做差集（首轮 seen 为空＝全量）。档位依据（2026-12-10 实测）：
+#    T3＝NS 全是停放/过期/拍卖商（afternic、verify.hn、dns-parking、sedo…；xyz 区 70% 在此，抽样 14/14 解析到同两个停放 IP）→ 默认跳过
+#    T2＝NS 是注册商/主机商默认（domaincontrol、registrar-servers…）；T1＝其余（cloudflare、阿里、dnspod、spaceship、自建…）
+#    T1A＝T1 里的 hichina/alidns/dnspod/spaceship（已知站全在这几家），最先扫；顺序 T1A → T1 → T2，TIERS=3 才扫停放档
+TIERS="${TIERS:-1 2}"
 mkdir -p "$RUN/parts"
 if [ ! -f "$RUN/todo.txt" ]; then
   : > "$RUN/todo.txt"
-  for f in "$ZONES"/*.zone.gz; do
-    [ -e "$f" ] || continue
-    tld="$(basename "$f" .zone.gz)"
-    zcat "$f" | awk 'tolower($4)=="ns"{print tolower($1)}' | sed 's/\.$//' | grep -F . | sort -u > "$WORK/$tld.today.txt"
-    if [ -s "$SEEN/$tld.txt" ]; then comm -13 "$SEEN/$tld.txt" "$WORK/$tld.today.txt"; else cat "$WORK/$tld.today.txt"; fi >> "$RUN/todo.txt"
-    echo "$(date -Is) $tld：今日 $(wc -l < "$WORK/$tld.today.txt") 个，待扫累计 $(wc -l < "$RUN/todo.txt")"
+  for tier in 1A 1 2 3; do
+    case " $TIERS " in *" ${tier%A} "*) ;; *) continue;; esac
+    : > "$WORK/tier-$tier.new"
+    for f in "$ZONES"/*.zone.gz; do
+      [ -e "$f" ] || continue
+      tld="$(basename "$f" .zone.gz)"
+      tf="$WORK/$tld.today.t$tier.txt"
+      zcat "$f" | awk -f "$HERE/relay-scout-tier.awk" | awk -F'\t' -v want="$tier" -v tld="$tld" '$1!=tld && $2==want {print $1}' | sort -u > "$tf"
+      if [ -s "$SEEN/$tld.t$tier.txt" ]; then comm -13 "$SEEN/$tld.t$tier.txt" "$tf"; else cat "$tf"; fi >> "$WORK/tier-$tier.new"
+    done
+    echo "$(date -Is) T$tier 待扫 $(wc -l < "$WORK/tier-$tier.new")"
+    shuf "$WORK/tier-$tier.new" >> "$RUN/todo.txt"   # 档内打乱，避免连续打同一家注册商/IP 段；档间保持优先序
   done
-  shuf "$RUN/todo.txt" | split -l "$PART_LINES" -d -a 4 - "$RUN/parts/p_"   # 打乱，避免一段连续打同一家注册商/IP 段
+  split -l "$PART_LINES" -d -a 5 "$RUN/todo.txt" "$RUN/parts/p_"
 fi
 
-# 3) 分片 sweep，断点续跑（每片完成才打标记）
+# 3) 分片 sweep，断点续跑（每片完成才打标记）。出站限速约 50 连接/秒的环境用默认参数；普通 VPS 调高 SWEEP_ARGS。
+SWEEP_ARGS="${SWEEP_ARGS:---conc 400 --tls 60 --hs 6000 --fast 9000}"
 for part in "$RUN"/parts/p_*; do
   [ -e "$part" ] || continue
   case "$part" in *.done) continue;; esac
   [ -f "$part.done" ] && continue
   echo "$(date -Is) 扫 $(basename "$part")（$(wc -l < "$part") 域名）"
-  RELAY_SCOUT_DB="$HOME_DIR/sites.json" npx --yes tsx "$SCOUT" sweep "$part" --conc "$CONC" --prefixes "$PREFIXES" && touch "$part.done"
+  RELAY_SCOUT_DB="$HOME_DIR/sites.json" npx --yes tsx "$SCOUT" sweep "$part" $SWEEP_ARGS && touch "$part.done"
 done
 
 # 4) 全部完成：更新 seen、留痕、清旧
-for f in "$WORK"/*.today.txt; do [ -e "$f" ] && cp "$f" "$SEEN/$(basename "$f" .today.txt).txt"; done
+for f in "$WORK"/*.today.t*.txt; do [ -e "$f" ] || continue; bn="$(basename "$f")"; cp "$f" "$SEEN/${bn/.today./.}"; done
 touch "$RUN/complete"
 ls -dt "$WORK"/run-* | tail -n +3 | xargs -r rm -rf
 echo "$(date -Is) 完成。库：$HOME_DIR/sites.json"
