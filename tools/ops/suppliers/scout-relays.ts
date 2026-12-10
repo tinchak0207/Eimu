@@ -406,10 +406,22 @@ function rank() {
 // 指纹只出现在 API 路径上：/api/status 带 x-new-api-version 头；/v1/models 无 key 回 401 {"error":{"type":"new_api_error"}} + x-oneapi-request-id。
 // 所以「0 遗留」= 枚举所有注册域名 / 证书域名（ICANN CZDS 区文件、CT 日志、被动 DNS），逐个主动探。清单自备，每行一个域名。
 async function fingerprint(host: string): Promise<string | null> {
+  // 失败原因分级：不解析/超时＝直接放弃（不再试 http，省一倍时间）；拒绝连接/重置＝443 没开，才退到 http。
+  // 死站占连接槽的时间决定吞吐（并发 ÷ 平均耗时），所以这里宁可漏掉「只开 http 且 https 超时」的极少数。
   for (const scheme of ["https", "http"]) {
     const origin = `${scheme}://${host}`;
-    const r = await get(`${origin}/api/status`, Number(arg("fast", "3000"))); // 死站快速放手：吞吐 ≈ 并发 / 平均耗时，死站占槽越久越慢
-    if (r) {
+    let r: Response | null = null;
+    let code = "";
+    try {
+      r = await fetch(`${origin}/api/status`, { headers: { "user-agent": UA, accept: "application/json,text/html,*/*" }, signal: AbortSignal.timeout(Number(arg("fast", "3000"))), redirect: "follow" });
+    } catch (e: any) {
+      code = String(e?.cause?.code ?? e?.name ?? "");
+    }
+    if (!r) {
+      if (scheme === "https" && /ECONNREFUSED|ECONNRESET|EPIPE|ERR_SSL|EPROTO|CERT/i.test(code)) continue; // 443 没开或握手失败：试 http
+      return null; // ENOTFOUND / EAI_AGAIN / 超时 / 其它：放弃
+    }
+    {
       const final = new URL(r.url || origin).origin; // 跟随跳转后的真身，apex→www 不重复记
       if (r.headers.get("x-new-api-version") || r.headers.get("x-oneapi-request-id")) return final;
       const t = await r.text().catch(() => "");
@@ -421,6 +433,7 @@ async function fingerprint(host: string): Promise<string | null> {
         if (mt.includes("new_api_error") || mt.includes("one_api_error") || m?.headers.get("x-oneapi-request-id")) return final;
         return null;
       }
+      return null;
     }
   }
   return null;
