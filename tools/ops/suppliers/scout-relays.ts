@@ -47,7 +47,9 @@ type Site = {
   origin: string;
   name: string;
   version: string;
-  rate: number; // ¥/USD
+  rate: number; // ¥/USD（取站点充值汇率 status.price）
+  usdRate?: number; // status.usd_exchange_rate
+  disp?: string; // status.quota_display_type
   register: boolean;
   firstSeen: string;
   lastOk: string;
@@ -324,6 +326,8 @@ async function verify(origin: string, source: string, prev?: Site): Promise<Site
     name: String(d.system_name ?? ""),
     version: String(d.version ?? ""),
     rate,
+    usdRate: Number(d.usd_exchange_rate) || undefined,
+    disp: String(d.quota_display_type ?? ""),
     register: d.register_enabled !== false,
     firstSeen: prev?.firstSeen ?? now,
     lastOk: now,
@@ -698,7 +702,7 @@ function watch() {
       console.log(`  [${unit}]`);
       for (const { s, o } of rs.slice(0, top)) {
         const mark = /1017|10月17/.test(o.model + o.note) ? " ★1017" : "";
-        console.log(`   ¥${o.cny.toFixed(4).padStart(9)}${o.outCny ? ` (out ¥${o.outCny.toFixed(2)})` : ""}  ${o.model}  ${s.origin}${o.grp && o.grp !== "default" ? ` [组:${o.grp}]` : ""}${o.conf === "est" ? " [token估算]" : ""}${s.register ? "" : " [关注册]"}${mark}  ${o.note.slice(0, 40)}`);
+        console.log(`   ¥${o.cny.toFixed(4).padStart(9)}${o.outCny ? ` (out ¥${o.outCny.toFixed(2)})` : ""}  ${o.model}  ${s.origin}${o.grp && o.grp !== "default" ? ` [组:${o.grp}]` : ""}${o.conf === "est" ? " [token估算]" : ""}${s.usdRate && s.disp !== "USD" && Math.abs(s.usdRate - s.rate) > 0.01 ? ` [币种存疑:充值价${s.rate}≠显示汇率${s.usdRate}，实付可能×${(s.usdRate / s.rate).toFixed(1)}]` : ""}${s.register ? "" : " [关注册]"}${mark}  ${o.note.slice(0, 40)}`);
       }
     }
   }
