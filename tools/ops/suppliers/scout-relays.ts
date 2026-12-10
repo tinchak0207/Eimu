@@ -799,6 +799,169 @@ async function ct() {
   console.error(`CT ${preset}：${secs.toFixed(0)}s 读 ${entries} 条证书（${(entries / secs).toFixed(0)}/s），去重域名 ${seen.size}，探测 ${probed}（${(probed / secs).toFixed(0)}/s），命中 ${hit}；库共 ${Object.keys(db).length} 站`);
 }
 
+// ---------- 上下游图谱 ----------
+// 假设：下游站 = 上游报价 × 近似恒定的加价。判据：两站共有的「稀有模型」（全库只有 ≤RARE 个站携带）上，price_B/price_A 高度集中。
+// 为什么只看稀有模型：常见模型大家都是「官方价 × 自家倍率」，两个互不相干的站也会呈现恒定比值，不说明谁进货自谁；
+// 稀有名字（专属渠道别名、特价档位）才带着上游的指纹。比值 ≈1 → 同源镜像（无向）；比值 >1 且集中 → 低价者是上游。
+function graph() {
+  const db = loadDb();
+  const MIN = Number(arg("min-shared", "4"));
+  const RARE = Number(arg("rare", "40"));
+  const TIGHT = Number(arg("tight", "0.06"));
+  const MINTIGHT = Number(arg("min-tight", "0.7"));
+  const norm = (m: string) => m.toLowerCase().replace(/^\[[^\]]*\]/, "").trim();
+  const sites = Object.values(db).filter((s) => s.offers?.length);
+  const idx: string[] = [];
+  const price: Map<string, number>[] = [];
+  for (const s of sites) {
+    const m = new Map<string, number>();
+    for (const o of s.offers) {
+      if (o.conf === "suspect" || o.conf === "free" || !(o.cny > 0)) continue;
+      const k = `${norm(o.model)}|${o.unit}`;
+      const prev = m.get(k);
+      if (prev === undefined || o.cny < prev) m.set(k, o.cny);
+    }
+    if (m.size) { idx.push(s.origin); price.push(m); }
+  }
+  const carriers = new Map<string, number[]>();
+  price.forEach((m, i) => { for (const k of m.keys()) { const a = carriers.get(k); if (a) a.push(i); else carriers.set(k, [i]); } });
+  const rareShared = new Map<number, number>(); // i*N+j (i<j) -> 稀有共有数
+  const N = idx.length;
+  for (const [, arr] of carriers) {
+    if (arr.length < 2 || arr.length > RARE) continue;
+    for (let a = 0; a < arr.length; a++) for (let b = a + 1; b < arr.length; b++) {
+      const key = arr[a] * N + arr[b];
+      rareShared.set(key, (rareShared.get(key) ?? 0) + 1);
+    }
+  }
+  type Edge = { up: string; down: string; ratio: number; tight: number; rare: number; shared: number; allTight: number; kind: "markup" | "clone" | "currency"; score: number };
+  const edges: Edge[] = [];
+  const med = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  for (const [key, rc] of rareShared) {
+    if (rc < MIN) continue;
+    const i = Math.floor(key / N), j = key % N;
+    const pi = price[i], pj = price[j];
+    const rareRatios: number[] = [], allRatios: number[] = [];
+    for (const [k, v] of pi) {
+      const w = pj.get(k); if (w === undefined) continue;
+      const r = w / v; allRatios.push(r);
+      if ((carriers.get(k)?.length ?? 99) <= RARE) rareRatios.push(r);
+    }
+    let m = med(rareRatios);
+    let up = i, down = j;
+    if (m < 1) { up = j; down = i; m = 1 / m; rareRatios.forEach((_, n) => (rareRatios[n] = 1 / rareRatios[n])); allRatios.forEach((_, n) => (allRatios[n] = 1 / allRatios[n])); }
+    const tightOf = (rs: number[], mm: number) => rs.filter((r) => Math.abs(r / mm - 1) <= TIGHT).length / rs.length;
+    const tight = tightOf(rareRatios, m);
+    if (tight < MINTIGHT) continue;
+    const kind: Edge["kind"] = m < 1.03 ? "clone" : [7.3, 7.2, 7.0, 7.1].some((x) => Math.abs(m / x - 1) < 0.04) ? "currency" : m > 6 ? "currency" : "markup";
+    edges.push({ up: idx[up], down: idx[down], ratio: m, tight, rare: rareRatios.length, shared: allRatios.length, allTight: tightOf(allRatios, m), kind, score: tight * Math.min(1, rareRatios.length / 10) });
+  }
+  // 同源镜像 → 并查集
+  const parent = new Map<string, string>();
+  const find = (x: string): string => { const p = parent.get(x) ?? x; if (p === x) { parent.set(x, x); return x; } const r = find(p); parent.set(x, r); return r; };
+  for (const e of edges) if (e.kind === "clone") parent.set(find(e.up), find(e.down));
+  // 传递性约简：A→B、B→C 且比值相乘≈A→C，则 A→C 是推出来的，不是直连
+  const dir = edges.filter((e) => e.kind === "markup");
+  const byUp = new Map<string, Edge[]>();
+  for (const e of dir) { const a = byUp.get(e.up); if (a) a.push(e); else byUp.set(e.up, [e]); }
+  const keep = dir.filter((e) => !(byUp.get(e.up) ?? []).some((ab) => ab !== e && (byUp.get(ab.down) ?? []).some((bc) => bc.down === e.down && Math.abs((ab.ratio * bc.ratio) / e.ratio - 1) < 0.1)));
+  // 每个站只保留得分最高的 3 条入边
+  const inc = new Map<string, Edge[]>();
+  for (const e of keep) { const a = inc.get(e.down); if (a) a.push(e); else inc.set(e.down, [e]); }
+  const final: Edge[] = [];
+  for (const [, a] of inc) final.push(...a.sort((x, y) => y.score - x.score).slice(0, 3));
+  final.sort((a, b) => b.score - a.score || b.rare - a.rare);
+  const groups = new Map<string, string[]>();
+  for (const o of parent.keys()) { const r = find(o); const a = groups.get(r); if (a) a.push(o); else groups.set(r, [o]); }
+  const cloneGroups = [...groups.values()].filter((g) => g.length > 1).sort((a, b) => b.length - a.length);
+  const name = (o: string) => o.replace(/^https?:\/\//, "");
+  console.log(`参与比价的站 ${N}；稀有模型≤${RARE}站；候选边 ${edges.length}（加价 ${edges.filter((e) => e.kind === "markup").length} / 同源镜像 ${edges.filter((e) => e.kind === "clone").length} / 币种倍数 ${edges.filter((e) => e.kind === "currency").length}）；约简后加价边 ${final.length}`);
+  console.log(`\n== 同源镜像组（价格几乎一致，共享稀有模型）：${cloneGroups.length} 组`);
+  for (const g of cloneGroups.slice(0, 15)) console.log(`  [${g.length}] ${g.map(name).join("  ")}`);
+  console.log(`\n== 上游 → 下游（比值=下游/上游；稀有=共有稀有模型数；贴合=比值落在±${TIGHT * 100}%内的占比）`);
+  for (const e of final.slice(0, Number(arg("top", "40")))) console.log(`  ${name(e.up)}  →  ${name(e.down)}   ×${e.ratio.toFixed(2)}  稀有${e.rare} 贴合${(e.tight * 100).toFixed(0)}%  全部${e.shared}共有/${(e.allTight * 100).toFixed(0)}%贴合`);
+  const downCount = new Map<string, number>();
+  for (const e of final) downCount.set(e.up, (downCount.get(e.up) ?? 0) + 1);
+  const roots = [...downCount.entries()].filter(([o]) => !final.some((e) => e.down === o)).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  console.log(`\n== 疑似源头（有下游、自己无上游）`);
+  for (const [o, n] of roots) console.log(`  ${name(o)}  下游 ${n}`);
+  // 组级图谱：同源镜像合并成一个节点，避免 38 个同价站把图炸成毛球
+  const gid = (o: string) => (parent.has(o) ? find(o) : o);
+  const gsize = (g: string) => groups.get(g)?.length ?? 1;
+  const glabel = (g: string) => (gsize(g) > 1 ? `[${gsize(g)}站]${name(g)}…` : name(g));
+  const gmap = new Map<string, { up: string; down: string; ratios: number[]; score: number; rare: number }>();
+  for (const e of dir) {
+    const ug = gid(e.up), dg = gid(e.down);
+    if (ug === dg) continue;
+    const k = `${ug}>${dg}`;
+    const cur = gmap.get(k) ?? { up: ug, down: dg, ratios: [], score: 0, rare: 0 };
+    cur.ratios.push(e.ratio); cur.score = Math.max(cur.score, e.score); cur.rare = Math.max(cur.rare, e.rare);
+    gmap.set(k, cur);
+  }
+  const gedges = [...gmap.values()].map((g) => ({ ...g, ratio: med(g.ratios), n: g.ratios.length }));
+  const gUp = new Map<string, typeof gedges>();
+  for (const e of gedges) { const a = gUp.get(e.up); if (a) a.push(e); else gUp.set(e.up, [e]); }
+  const gKeep = gedges.filter((e) => !(gUp.get(e.up) ?? []).some((ab) => ab !== e && (gUp.get(ab.down) ?? []).some((bc) => bc.down === e.down && Math.abs((ab.ratio * bc.ratio) / e.ratio - 1) < 0.1)));
+  const gInc = new Map<string, typeof gedges>();
+  for (const e of gKeep) { const a = gInc.get(e.down); if (a) a.push(e); else gInc.set(e.down, [e]); }
+  const gFinal: typeof gedges = [];
+  for (const [, a] of gInc) gFinal.push(...a.sort((x, y) => y.score - x.score).slice(0, 2));
+  gFinal.sort((a, b) => b.score * Math.log2(1 + b.n) - a.score * Math.log2(1 + a.n));
+  console.log(`\n== 组级图谱（镜像组合并为一个节点；n=成员间支持的边数）：${gFinal.length} 条`);
+  for (const e of gFinal.slice(0, Number(arg("gtop", "40")))) console.log(`  ${glabel(e.up)}  →  ${glabel(e.down)}   ×${e.ratio.toFixed(2)}  n=${e.n} 稀有${e.rare}`);
+  const cur = edges.filter((e) => e.kind === "currency").sort((a, b) => b.score - a.score).slice(0, Number(arg("ctop", "12")));
+  console.log(`\n== 币种倍数对（价格底座相同、差约 7.3 倍；其一的币种口径很可能标错，是核币种的线索）`);
+  for (const e of cur) console.log(`  ${name(e.up)}  ↔  ${name(e.down)}   ×${e.ratio.toFixed(2)}  稀有${e.rare} 贴合${(e.tight * 100).toFixed(0)}%  站点币种 ${db[e.up]?.disp ?? "?"}/${db[e.down]?.disp ?? "?"}`);
+  const out = join(dirname(DB_PATH), "graph.json");
+  writeFileSync(out, JSON.stringify({ generatedAt: new Date().toISOString(), params: { MIN, RARE, TIGHT, MINTIGHT }, cloneGroups, groupEdges: gFinal.map((e) => ({ up: e.up, down: e.down, ratio: e.ratio, n: e.n, rare: e.rare, score: e.score, upMembers: groups.get(e.up) ?? [e.up], downMembers: groups.get(e.down) ?? [e.down] })), edges: final, allEdges: edges }, null, 1));
+  console.log(`\n已写 ${out}`);
+  // 自包含网页：力导向布局，无外部依赖。节点=站（镜像组合并），边=上游→下游，标签=加价倍数
+  const nodes = new Map<string, { id: string; label: string; size: number; members: string[] }>();
+  const addN = (g: string) => { if (!nodes.has(g)) nodes.set(g, { id: g, label: glabel(g), size: gsize(g), members: groups.get(g) ?? [g] }); };
+  for (const e of gFinal) { addN(e.up); addN(e.down); }
+  const view = { nodes: [...nodes.values()], links: gFinal.map((e) => ({ source: e.up, target: e.down, ratio: e.ratio, n: e.n, rare: e.rare })) };
+  const page = `<!doctype html><meta charset="utf-8"><title>中转站上下游图谱</title>
+<style>html,body{margin:0;height:100%;background:#0f1419;color:#d7dde4;font:13px/1.4 system-ui,sans-serif}svg{width:100vw;height:100vh;display:block}
+.l{stroke:#4b6a88;stroke-opacity:.75;fill:none}.lab{fill:#d7dde4;font-size:17px;pointer-events:none;text-anchor:middle}.rt{fill:#f2b84b;font-size:14px;pointer-events:none;text-anchor:middle}
+#tip{position:fixed;left:12px;top:12px;background:#171e26dd;padding:8px 10px;border-radius:6px;max-width:440px}#info{position:fixed;right:12px;bottom:12px;background:#171e26dd;padding:8px 10px;border-radius:6px;max-width:460px;max-height:40vh;overflow:auto;white-space:pre-wrap}</style>
+<div id="tip">自上而下：上游 → 下游（箭头指向下游），金色数字 = 下游 / 上游 的价格倍数。红色大圆 = 同价镜像组（成员越多越大），绿色 = 源头，蓝色 = 有上游。点节点看成员；滚轮缩放，拖空白处平移，可拖节点。</div><div id="info"></div><svg></svg>
+<script>
+const D=${JSON.stringify(view)};
+const W=2600,H=1700,svg=document.querySelector('svg'),info=document.getElementById('info');
+const NS='http://www.w3.org/2000/svg',el=(t,a)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);svg.appendChild(e);return e};
+const defs=el('defs',{});defs.innerHTML='<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6f93b5"/></marker>';
+const byId=new Map(D.nodes.map(n=>(n.r=10+Math.sqrt(n.size)*6,[n.id,n])));
+D.links.forEach(l=>{l.s=byId.get(l.source);l.t=byId.get(l.target)});
+const inD=new Map();D.links.forEach(l=>inD.set(l.target,(inD.get(l.target)||0)+1));
+// 最长路径分层（限深防环）
+const depth=new Map();const dfs=(id,d)=>{if(d>14||(depth.get(id)??-1)>=d)return;depth.set(id,d);D.links.forEach(l=>{if(l.source===id)dfs(l.target,d+1)})};
+D.nodes.filter(n=>!inD.get(n.id)).forEach(n=>dfs(n.id,0));D.nodes.forEach(n=>{if(!depth.has(n.id))depth.set(n.id,0)});
+const maxD=Math.max(1,...depth.values()),layers=Array.from({length:maxD+1},()=>[]);D.nodes.forEach(n=>layers[depth.get(n.id)].push(n));
+// 重心排序减少交叉
+layers[0].sort((a,b)=>b.size-a.size);
+for(let it=0;it<6;it++)for(let d=1;d<=maxD;d++){const pos=new Map();layers[d-1].forEach((n,i)=>pos.set(n.id,i/Math.max(1,layers[d-1].length-1)));
+ layers[d].forEach(n=>{const ps=D.links.filter(l=>l.target===n.id&&pos.has(l.source)).map(l=>pos.get(l.source));n.bc=ps.length?ps.reduce((x,y)=>x+y,0)/ps.length:.5});layers[d].sort((a,b)=>a.bc-b.bc)}
+const gap=(H-340)/maxD;
+layers.forEach((L,d)=>L.forEach((n,i)=>{n.x=(i+.5)/L.length*(W-200)+100;n.y=210+d*gap+(L.length>12?(i%3)*34:0)}));
+const gl=D.links.map(l=>{l.L=el('line',{class:'l','marker-end':'url(#a)','stroke-width':1+Math.log2(1+l.n)});l.T=el('text',{class:'rt'});l.T.textContent='×'+l.ratio.toFixed(2);return l});
+const gn=D.nodes.map(n=>{n.C=el('circle',{r:n.r,fill:n.size>1?'#c0504d':(inD.get(n.id)?'#4f81bd':'#9bbb59'),stroke:'#0f1419','stroke-width':1.5,style:'cursor:pointer'});n.T=el('text',{class:'lab'});n.T.textContent=n.label.replace(/^https?:\\/\\//,'');
+ n.C.onclick=()=>info.textContent=n.label+'\\n'+n.members.join('\\n');n.C.onmousedown=e=>{n.drag=1;e.preventDefault()};return n});
+const draw=()=>{for(const n of gn){n.C.setAttribute('cx',n.x);n.C.setAttribute('cy',n.y);n.T.setAttribute('x',n.x);n.T.setAttribute('y',n.y+n.r+17)}
+ for(const l of gl){const dx=l.t.x-l.s.x,dy=l.t.y-l.s.y,d=Math.sqrt(dx*dx+dy*dy)||1;l.L.setAttribute('x1',l.s.x+dx/d*l.s.r);l.L.setAttribute('y1',l.s.y+dy/d*l.s.r);l.L.setAttribute('x2',l.t.x-dx/d*(l.t.r+3));l.L.setAttribute('y2',l.t.y-dy/d*(l.t.r+3));l.T.setAttribute('x',l.s.x+dx*.35);l.T.setAttribute('y',l.s.y+dy*.35-4)}};
+let vb=[0,0,W,H];const setVB=()=>svg.setAttribute('viewBox',vb.join(' '));setVB();
+const toV=e=>{const r=svg.getBoundingClientRect(),s=Math.max(vb[2]/r.width,vb[3]/r.height);return[vb[0]+(e.clientX-r.left)*s,vb[1]+(e.clientY-r.top)*s,s]};
+svg.onwheel=e=>{e.preventDefault();const k=e.deltaY>0?1.12:1/1.12,[mx,my]=toV(e);vb=[mx-(mx-vb[0])*k,my-(my-vb[1])*k,vb[2]*k,vb[3]*k];setVB()};
+let pan=null;svg.onmousedown=e=>{if(e.target===svg)pan=[e.clientX,e.clientY]};
+onmousemove=e=>{if(pan){const s=toV(e)[2];vb[0]-=(e.clientX-pan[0])*s;vb[1]-=(e.clientY-pan[1])*s;pan=[e.clientX,e.clientY];setVB()}for(const n of gn)if(n.drag){const[x,y]=toV(e);n.x=x;n.y=y;draw()}};
+onmouseup=()=>{pan=null;gn.forEach(n=>n.drag=0)};
+draw();
+</script>`;
+  const htmlOut = join(dirname(DB_PATH), "graph.html");
+  writeFileSync(htmlOut, page);
+  console.log(`网页 ${htmlOut}`);
+
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "discover") await discover();
@@ -808,6 +971,7 @@ async function main() {
   else if (cmd === "ct") await ct();
   else if (cmd === "hunt") { await discover(); watch(); } // 一条龙：发现 → 验证 → 目标盯盘，cron 直接调这个
   else if (cmd === "coverage") coverage();
+  else if (cmd === "graph") graph();
   else console.error("用法: sweep <域名清单> | coverage | discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
 }
 main();
