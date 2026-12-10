@@ -305,7 +305,7 @@ function parseOffers(pr: any, rate: number): Offer[] {
     if (isVideo && o.unit === "call" && o.cny < 0.5) o.conf = "suspect";
     if (gr === 0) o.conf = "free"; // 分组倍率 0＝免费池（常有额度/限速），单列
     else if (gr < 0.02) o.conf = "suspect";
-    if (o.unit === "1M_in" && o.cny < 0.001) o.conf = "suspect"; // :free / 免费占位
+    if (o.unit === "1M_in" && o.cny < 0.02) o.conf = "suspect"; // :free / 自用站占位（实测 spirit666 的 p*0.001+c*0.001）；真实最低价约 ¥0.05
     offers.push(o);
   }
   return offers;
