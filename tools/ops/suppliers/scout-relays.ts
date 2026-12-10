@@ -19,7 +19,10 @@
 //   quota_type=0：model_ratio*2 = USD/1M 输入 tokens；completion_ratio 乘出输出价
 // 最终取 enable_groups 里最低的 group_ratio。
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import dns from "node:dns";
+import tls from "node:tls";
+import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -439,40 +442,135 @@ async function fingerprint(host: string): Promise<string | null> {
   return null;
 }
 
+// ---------- 高速探测引擎（raw）：c-ares 批量 DNS + 原始 TLS，只读响应头 ----------
+// 相比 fetch：不走 getaddrinfo 线程池、没有 undici 的每请求开销、不等 body；不解析的域名在 DNS 阶段几十毫秒就丢掉。
+const resolver = new dns.Resolver({ timeout: 2000, tries: 2 });
+const resolve4 = (h: string) => new Promise<string | null>((res) => resolver.resolve4(h, (e, a) => res(e || !a?.length ? null : a[0])));
+
+type Raw = { alive: boolean; hit: boolean; redirect?: string };
+
+/** 对 ip:443 用 SNI=host 发 GET /api/status；命中 new-api 指纹头立即返回，其余只看响应头就放手。 */
+function rawGet(ip: string, host: string, ms: number): Promise<Raw> {
+  return new Promise((resolve) => {
+    let done = false, buf = "", headerEnd = -1, status = 0, jsonBody = false;
+    let timer: NodeJS.Timeout;
+    const fin = (v: Raw) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); resolve(v); };
+    const sock = tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: false, ALPNProtocols: ["http/1.1"] }, () => {
+      sock.write(`GET /api/status HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: ${UA}\r\nAccept: application/json\r\nConnection: close\r\n\r\n`);
+    });
+    timer = setTimeout(() => fin({ alive: headerEnd >= 0, hit: false }), ms);
+    sock.setEncoding("latin1");
+    sock.on("error", () => fin({ alive: headerEnd >= 0, hit: false }));
+    sock.on("end", () => fin({ alive: headerEnd >= 0, hit: /"quota_per_unit"/.test(buf) }));
+    sock.on("data", (d: string) => {
+      buf += d;
+      if (headerEnd < 0) {
+        headerEnd = buf.indexOf("\r\n\r\n");
+        if (headerEnd < 0) { if (buf.length > 16384) fin({ alive: false, hit: false }); return; }
+        const head = buf.slice(0, headerEnd).toLowerCase();
+        status = Number(head.slice(9, 12)) || 0;
+        if (head.includes("\nx-new-api-version:") || head.includes("\nx-oneapi-request-id:")) return fin({ alive: true, hit: true });
+        if (status >= 300 && status < 400) {
+          const loc = head.match(/\nlocation:\s*(\S+)/)?.[1];
+          let redirect: string | undefined;
+          try { if (loc && /^https?:\/\//.test(loc)) { const h2 = new URL(loc).hostname; if (h2 !== host) redirect = h2; } } catch {}
+          return fin({ alive: true, hit: false, redirect });
+        }
+        jsonBody = status === 200 && head.includes("json"); // 老版本没有指纹头：只有 JSON 体才继续读，找 quota_per_unit
+        if (!jsonBody) return fin({ alive: true, hit: false });
+      }
+      if (/"quota_per_unit"/.test(buf)) return fin({ alive: true, hit: true });
+      if (buf.length > 98304) fin({ alive: true, hit: false });
+    });
+  });
+}
+
+class Sem {
+  private q: (() => void)[] = [];
+  constructor(private n: number) {}
+  async acquire() { if (this.n > 0) { this.n--; return; } await new Promise<void>((r) => this.q.push(r)); }
+  release() { const x = this.q.shift(); if (x) x(); else this.n++; }
+}
+
 async function sweep() {
   const file = process.argv[3];
-  if (!file) return console.error("用法: sweep <域名清单，每行一个> [--conc 300] [--shard k/n] [--prefixes www,api,ai,gateway,newapi] [--fast 3000]");
+  if (!file) return console.error("用法: sweep <域名清单，每行一个> [--conc 3000] [--tls 1200] [--procs 4] [--shard k/n] [--engine raw|fetch] [--prefixes api,ai] [--fast 3000]");
+  const procs = Number(arg("procs", "1"));
+  if (procs > 1 && !flag("child")) return sweepParallel(file, procs);
   let hosts = [...new Set(readFileSync(file === "-" ? 0 : file, "utf8").split(/\r?\n/).map((l) => l.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter((h) => h.includes(".")))];
-  const sh = arg("shard"); // 多机/分批：--shard 0/4 只处理 index%4==0
+  const sh = arg("shard"); // 多进程/多机：--shard 0/4 只处理 index%4==0
   if (sh) { const [k, n] = sh.split("/").map(Number); hosts = hosts.filter((_, i) => i % n === k); }
-  // 区文件只有二级域名，中转站多挂在子域名（api./gateway./ai.…）：二级域名只要「有任何响应」就再探这些前缀，死域名不放大
-  const prefixes = (arg("prefixes", "www,api,ai,gateway,newapi") ?? "").split(",").filter(Boolean);
+  // 区文件只有二级域名，中转站多挂在子域名（api./gateway./ai.…）：默认不放大；要放大就 --prefixes（只对「有响应」的二级域名再探）
+  const prefixes = (arg("prefixes", "") ?? "").split(",").filter(Boolean);
+  const engine = arg("engine", "raw");
   const db = loadDb();
-  let done = 0, hit = 0;
+  let done = 0, hit = 0, resolved = 0, alive = 0;
   const t0 = Date.now();
-  const tick = setInterval(() => { console.error(`  ${done}/${hosts.length} 命中 ${hit} ${(done / ((Date.now() - t0) / 1000)).toFixed(0)}/s`); saveDb(db); }, 15000);
+  const tick = setInterval(() => { console.error(`  ${done}/${hosts.length} 解析成功 ${resolved} 有响应 ${alive} 命中 ${hit} ${(done / ((Date.now() - t0) / 1000)).toFixed(0)}/s`); saveDb(db); }, 15000);
   const record = async (origin: string) => {
     const s = await verify(origin, "sweep", db[origin]);
     // 指纹中但价目不公开（pricing 要登录）：也记一条空报价站，标记需人工拿价
     const rec: Site = s ?? { origin, name: "", version: "", rate: 7.3, register: true, firstSeen: new Date().toISOString(), lastOk: new Date().toISOString(), fails: 0, source: "sweep", offers: [] };
     rec.sources = [...new Set([...(db[origin]?.sources ?? []), "sweep"])];
+    if (!db[origin]) console.error(`  ★ 新站 ${origin} ${rec.name} 报价${rec.offers.length}`);
     db[origin] = rec;
     hit++;
   };
-  await pool(hosts, Number(arg("conc", "300")), async (h) => {
-    const origin = await fingerprint(h);
-    if (origin) await record(origin);
-    if (h.split(".").length === 2 && prefixes.length && (origin || (await get(`https://${h}/`, 2500)) || (await get(`http://${h}/`, 2500)))) {
-      for (const p of prefixes) {
-        const o2 = await fingerprint(`${p}.${h}`);
-        if (o2) await record(o2);
-      }
+  const tlsSem = new Sem(Number(arg("tls", "1200")));
+  const ms = Number(arg("fast", "3000"));
+  const seenRedirect = new Set<string>();
+  // 返回：是否有响应（用于决定要不要放大子域前缀）
+  const probeRaw = async (h: string, depth = 0): Promise<boolean> => {
+    const ip = await resolve4(h);
+    if (!ip) return false;
+    resolved++;
+    await tlsSem.acquire();
+    let r: Raw;
+    try { r = await rawGet(ip, h, ms); } finally { tlsSem.release(); }
+    if (r.alive) alive++;
+    if (r.hit) { await record(`https://${h}`); return true; }
+    if (r.redirect && depth < 1 && !seenRedirect.has(r.redirect)) { seenRedirect.add(r.redirect); await probeRaw(r.redirect, depth + 1); } // apex → www 之类
+    return r.alive;
+  };
+  await pool(hosts, Number(arg("conc", engine === "raw" ? "3000" : "600")), async (h) => {
+    if (engine === "raw") {
+      const live = await probeRaw(h);
+      if (live && h.split(".").length === 2) for (const p of prefixes) await probeRaw(`${p}.${h}`);
+    } else {
+      const origin = await fingerprint(h);
+      if (origin) await record(origin);
     }
     done++;
   });
   clearInterval(tick);
   saveDb(db);
-  console.error(`扫 ${hosts.length} 域名，命中 ${hit}，库共 ${Object.keys(db).length} 站（其中价目不公开 ${Object.values(db).filter((x) => !x.offers.length).length}）`);
+  console.error(`扫 ${hosts.length} 域名（解析成功 ${resolved}，有响应 ${alive}），命中 ${hit}，${(hosts.length / ((Date.now() - t0) / 1000)).toFixed(0)}/s，库共 ${Object.keys(db).length} 站（其中价目不公开 ${Object.values(db).filter((x) => !x.offers.length).length}）`);
+}
+
+// 多进程：单个 Node 进程吃不满多核；每个子进程写自己的分库，结束后合并，避免并发写同一个文件
+async function sweepParallel(file: string, procs: number) {
+  const parts: string[] = [];
+  await Promise.all(Array.from({ length: procs }, (_, i) => new Promise<void>((resolve) => {
+    const part = DB_PATH.replace(/\.json$/, `.part${i}.json`);
+    parts.push(part);
+    const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1).filter((a, j, arr) => !(a === "--procs" || arr[j - 1] === "--procs")), "--child", "--shard", `${i}/${procs}`], { env: { ...process.env, RELAY_SCOUT_DB: part }, stdio: ["ignore", "inherit", "pipe"] });
+    child.stderr!.on("data", (d) => process.stderr.write(String(d).split("\n").filter(Boolean).map((l) => `[${i}]${l}`).join("\n") + "\n"));
+    child.on("exit", () => resolve());
+  })));
+  const main = loadDb();
+  let merged = 0;
+  for (const part of parts) {
+    if (!existsSync(part)) continue;
+    const pd: Db = JSON.parse(readFileSync(part, "utf8"));
+    for (const [o, s] of Object.entries(pd)) {
+      const old = main[o];
+      main[o] = { ...s, firstSeen: old?.firstSeen ?? s.firstSeen, sources: [...new Set([...(old?.sources ?? []), ...(s.sources ?? [])])] };
+      merged++;
+    }
+    unlinkSync(part);
+  }
+  saveDb(main);
+  console.error(`并行 ${procs} 进程完成，合并 ${merged} 个命中站，库共 ${Object.keys(main).length} 站`);
 }
 
 // ---------- 覆盖率：捕获—再捕获 ----------
