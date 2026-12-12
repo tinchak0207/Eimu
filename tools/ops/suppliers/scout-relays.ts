@@ -972,6 +972,58 @@ draw();
 
 }
 
+// trace：用一把该站的 key，故意发会在「上游」才失败的请求，从层层透传的报错里数出链路深度、抠出上游痕迹。
+// new-api 每过一层都会在报错尾巴追加一个 (request id: …)；上游的报错正文、品牌词、域名、透传头也会原样带下来。
+// 报错请求在 new-api 里预扣后会退回，正常不计费；但仍需该站账号，key 只从环境变量读，不打印、不落盘。
+//   RELAY_KEY=sk-... npx tsx scout-relays.ts trace https://某站 [--model 某个便宜文本模型]
+async function trace() {
+  const base = (process.argv[3] ?? "").replace(/\/+$/, "");
+  const key = process.env.RELAY_KEY;
+  if (!base || !key) { console.error("用法: RELAY_KEY=sk-... trace <站点URL> [--model 模型]"); process.exit(1); }
+  const H = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  const call = async (label: string, path: string, body?: unknown) => {
+    const c = new AbortController(); const t = setTimeout(() => c.abort(), 60000);
+    try {
+      // 站点常把 apex 302 到 www；fetch 跟 302 会把 POST 变 GET，所以手动跟、保留方法
+      let url = base + path, r: Response;
+      for (let i = 0; ; i++) {
+        r = await fetch(url, { method: body ? "POST" : "GET", headers: H, body: body ? JSON.stringify(body) : undefined, signal: c.signal, redirect: "manual" });
+        const loc = r.headers.get("location");
+        if (r.status >= 300 && r.status < 400 && loc && i < 3) { url = new URL(loc, url).toString(); continue; }
+        break;
+      }
+      const txt = (await r.text()).slice(0, 4000);
+      const hdr = [...r.headers].filter(([k]) => /request-id|oneapi|newapi|x-|server|via|cf-ray|openai|anthropic/i.test(k)).map(([k, v]) => `${k}: ${v}`);
+      return { label, status: r.status, txt, hdr };
+    } catch (e) { return { label, status: 0, txt: String(e), hdr: [] as string[] }; }
+    finally { clearTimeout(t); }
+  };
+  const models = await call("模型列表", "/v1/models");
+  let model = arg("model");
+  if (!model) {
+    try {
+      const ids: string[] = JSON.parse(models.txt).data.map((m: { id: string }) => m.id);
+      model = ids.find((m) => /(mini|flash|lite|nano|haiku|small)/i.test(m) && !/(image|video|audio|tts|embed|seedance)/i.test(m)) ?? ids[0];
+    } catch {}
+  }
+  const msg = [{ role: "user", content: "hi" }];
+  const res = [
+    models,
+    await call("基线：不存在的模型（只会在本站报错）", "/v1/chat/completions", { model: "zz-no-such-model-" + Date.now(), messages: msg }),
+    await call(`非法参数 max_tokens=-1（${model}）`, "/v1/chat/completions", { model, messages: msg, max_tokens: -1 }),
+    await call(`非法参数 temperature=9（${model}）`, "/v1/chat/completions", { model, messages: msg, temperature: 9 }),
+    await call(`非法角色（${model}）`, "/v1/chat/completions", { model, messages: [{ role: "zz", content: "hi" }] }),
+  ];
+  for (const r of res) {
+    const ids = [...r.txt.matchAll(/request id:?\s*([\w-]{8,})/gi)].map((m) => m[1]);
+    const doms = [...new Set([...r.txt.matchAll(/([a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,})/gi)].map((m) => m[1]))];
+    console.log(`\n== ${r.label}  HTTP ${r.status}  request id ×${ids.length}${ids.length > 1 ? "（>1 ＝ 至少还有一层上游）" : ""}`);
+    if (r.hdr.length) console.log("  头：" + r.hdr.join(" | "));
+    if (doms.length) console.log("  正文里的域名：" + doms.join(" "));
+    console.log("  正文：" + (r.label === "模型列表" ? r.txt.slice(0, 300) : r.txt.slice(0, 1200)).replace(/\s+/g, " "));
+  }
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "discover") await discover();
@@ -982,6 +1034,7 @@ async function main() {
   else if (cmd === "hunt") { await discover(); watch(); } // 一条龙：发现 → 验证 → 目标盯盘，cron 直接调这个
   else if (cmd === "coverage") coverage();
   else if (cmd === "graph") graph();
+  else if (cmd === "trace") await trace();
   else console.error("用法: sweep <域名清单> | coverage | discover [--days N --pages N --seeds 文件 --crawl] | rank <模型正则> [--kind --unit --top]");
 }
 main();
