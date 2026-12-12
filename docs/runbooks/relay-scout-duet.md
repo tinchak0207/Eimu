@@ -1,6 +1,6 @@
 # 交接给 Claude Duet：全网低价中转站扫描
 
-> 以上命令已在 Linux + Node 22 上按原样实测过（2026-12-12）。
+> 文中命令已在 Linux + Node 22 上按原样实测过（2026-12-12）。
 >
 > 用法：把本文件整份发给 Duet，并附上 4 个附件：`scout-relays.ts`、`relay-scout-tier.awk`、`sites.json`（已知站库）、本文件。Duet 从这里读起就能接手，不需要翻聊天记录。
 
