@@ -19,7 +19,7 @@
 //   quota_type=0：model_ratio*2 = USD/1M 输入 tokens；completion_ratio 乘出输出价
 // 最终取 enable_groups 里最低的 group_ratio。
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, renameSync } from "node:fs";
 import dns from "node:dns";
 import http2 from "node:http2";
 import tls from "node:tls";
@@ -61,9 +61,18 @@ type Site = {
 type Db = Record<string, Site>;
 
 const loadDb = (): Db => (existsSync(DB_PATH) ? JSON.parse(readFileSync(DB_PATH, "utf8")) : {});
+// 多个进程（sweep 与 discover）可能同时写库：写前先并入盘上的版本（同站取 lastOk 较新者），再原子替换，避免互相覆盖丢站
 const saveDb = (db: Db) => {
   mkdirSync(dirname(DB_PATH), { recursive: true });
-  writeFileSync(DB_PATH, JSON.stringify(db, null, 1));
+  if (existsSync(DB_PATH)) {
+    try {
+      const disk: Db = JSON.parse(readFileSync(DB_PATH, "utf8"));
+      for (const [o, s] of Object.entries(disk)) if (!db[o] || (s.lastOk ?? "") > (db[o].lastOk ?? "")) db[o] = s;
+    } catch {}
+  }
+  const tmp = `${DB_PATH}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(db, null, 1));
+  renameSync(tmp, DB_PATH);
 };
 
 function arg(name: string, def?: string): string | undefined {
