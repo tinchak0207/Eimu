@@ -27,7 +27,7 @@ export UV_THREADPOOL_SIZE=128   # Node 默认 4 个解析线程，是全量扫�
 
 ZONES="$HOME_DIR/zones"; WORK="$HOME_DIR/work"; SEEN="$HOME_DIR/seen"
 mkdir -p "$ZONES" "$WORK" "$SEEN"
-RUN="$WORK/run-$(date +%F)"
+RUN="${RUN_DIR:-$WORK/run-$(date +%F)}"   # 跨天续跑时用 RUN_DIR 固定目录，避免午夜新建空目录
 [ -f "$RUN/complete" ] && { echo "$(date -Is) 今日已完成，退出"; exit 0; }
 
 # 1) 下载所有已获批的区文件（令牌 24h 有效）。每一步都打印 HTTP 状态码，失败原因一眼可见。
