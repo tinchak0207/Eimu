@@ -37,6 +37,23 @@ test("队列顶在完成宣告前时，历史只从完成宣告起", () => {
   assert.equal(String(out[0].parts[0].text).includes("回报队列"), false)
 })
 
+test("历史回放：file part 的 data: base64 不回传，http(s) 链接原样保留", () => {
+  const big = "data:image/png;base64," + "A".repeat(200_000)
+  const out: any[] = slimHistoryMessages([
+    { info: { id: "u1", role: "user" }, parts: [
+      { type: "text", text: "看这张图" },
+      { type: "file", mime: "image/png", filename: "a.png", url: big },
+      { type: "file", mime: "image/png", filename: "b.png", url: "https://cdn.example.com/b.png" },
+    ] },
+  ])
+  const files = out[0].parts.filter((p: any) => p.type === "file")
+  assert.equal(files.length, 2)
+  assert.equal(files[0].url, undefined)
+  assert.equal(files[0].filename, "a.png")
+  assert.equal(files[1].url, "https://cdn.example.com/b.png")
+  assert.ok(JSON.stringify(out).length < 2_000)
+})
+
 test("H11 workflow 任务登记进 sessionTasks 并可转态", () => {
   const st: any = { sessionTasks: new Map() }
   registerWorkflowTask(st, "t1", "n1", "queued")

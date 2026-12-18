@@ -255,6 +255,84 @@ export function listSessionRows(apiKey: string): PersistedRow[] {
 
 
 /**
+ * 会话目录专用（2026-12-01 首字优化）：只让 SQLite 抽出目录端点真正用到的 4 个字段
+ * （eventCounter / lastTurnActiveAt / lastActivityAt / title），不整包 JSON.parse。
+ * 旧 listSessionRows 在 GET /agent/v1/sessions 上每次把该账号全部会话（实测 240–461 条、
+ * 33–42MB）同步解析一遍，事件循环被卡住 0.5–3s，期间所有会话的发送/流式全部停摆。
+ * 返回形状与 listSessionRows 一致（data 仅含上述字段），目录端点逐字沿用。
+ */
+export function listSessionDirectoryRows(apiKey: string): PersistedRow[] {
+  if (!db) return []
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, owner_key, opencode_session_id, created_at, updated_at,
+                json_extract(data, '$.eventCounter') AS ec,
+                json_extract(data, '$.lastTurnActiveAt') AS lta,
+                json_extract(data, '$.lastActivityAt') AS laa,
+                json_extract(data, '$.title') AS title
+           FROM sessions WHERE owner_key = ? ORDER BY updated_at DESC`,
+      )
+      .all(apiKey) as Array<{
+      id: string; owner_key: string; opencode_session_id: string; created_at: number; updated_at: number
+      ec: number | null; lta: number | null; laa: number | null; title: string | null
+    }>
+    return rows.map((r) => ({
+      sessionId: r.id,
+      apiKey: r.owner_key,
+      opencodeSessionId: r.opencode_session_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      data: {
+        ...(r.ec != null ? { eventCounter: r.ec } : {}),
+        ...(r.lta != null ? { lastTurnActiveAt: r.lta } : {}),
+        ...(r.laa != null ? { lastActivityAt: r.laa } : {}),
+        ...(r.title != null ? { title: r.title } : {}),
+      } as unknown as PersistedData,
+    }))
+  } catch (e) {
+    degrade(e, "listSessionDirectoryRows")
+    return []
+  }
+}
+
+/**
+ * 首回合连续性索引专用（2026-12-01 首字优化）：只取近 sinceMs 内、最多 limit 条会话，
+ * 且只让 SQLite 抽出 title / workflowSnapshot 两个字段（json_extract 在 C 里完成），
+ * 不再把该账号全部会话（实测单账号 240–461 条、33–42MB）整包 JSON.parse 一遍。
+ * 旧路径 listSessionRows(key) 每个新会话的首条消息都同步阻塞事件循环 0.5–3s。
+ * 走 idx_sessions_owner_updated(owner_key, updated_at DESC)；失败 fail-open 回空。
+ */
+export function listContinuityRows(
+  apiKey: string,
+  sinceMs: number,
+  limit = 20,
+): Array<{ sessionId: string; createdAt: number; updatedAt: number; data: { title?: string | null; workflowSnapshot?: Record<string, unknown> } }> {
+  if (!db) return []
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, created_at, updated_at,
+                json_extract(data, '$.title') AS title,
+                json_extract(data, '$.workflowSnapshot') AS snap
+           FROM sessions WHERE owner_key = ? AND updated_at >= ?
+          ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(apiKey, sinceMs, limit) as Array<{ id: string; created_at: number; updated_at: number; title: string | null; snap: string | null }>
+    return rows.map((r) => {
+      let snap: Record<string, unknown> | undefined
+      if (r.snap) {
+        try { snap = JSON.parse(r.snap) as Record<string, unknown> } catch { snap = undefined }
+      }
+      return { sessionId: r.id, createdAt: r.created_at, updatedAt: r.updated_at, data: { title: r.title, workflowSnapshot: snap } }
+    })
+  } catch (e) {
+    degrade(e, "listContinuityRows")
+    return []
+  }
+}
+
+/**
  * 目录回填用：只改 data JSON 的 title 栏（读-改-写同 parseRow/listSessionRows
  * 的 JS 序列化链，不动 updated_at 以免打乱列表排序）。fail-open 同全局策略。
  */

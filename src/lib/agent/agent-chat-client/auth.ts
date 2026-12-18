@@ -3,7 +3,7 @@ import type { AgentChatErrorCode } from "./types";
 import { AgentChatError } from "./types";
 import { AGENT_STEER_STATUSES } from "../agent-chat-types/types-events";
 import { getStoredToken, getStoredUser } from "../../accounts/new-api-client";
-import { LOCAL_TEST_MODE } from "../../local-test-mode";
+import { LOCAL_TEST_MODE, LOCAL_TEST_USER_ID } from "../../local-test-mode";
 // ─────────────────────────── 内部 helper
 
 export function mapHttpStatus(status: number): AgentChatErrorCode {
@@ -132,7 +132,7 @@ export function authHeaders(reason: string): Record<string, string> {
   // LOCAL_TEST_MODE：本机视觉重放/截图用，送假凭证即可——站内代理的
   // resolveAgentCaller 在该模式下直接换 B 端 key，不验证这组头。
   if (process.env.NODE_ENV !== "production" && LOCAL_TEST_MODE) {
-    return { Authorization: "Bearer local-test-token", "x-user-id": "0" };
+    return { Authorization: "Bearer local-test-token", "x-user-id": String(LOCAL_TEST_USER_ID) };
   }
   const token = getStoredToken();
   const userId = getStoredUser()?.id;
@@ -148,7 +148,7 @@ export function authHeaders(reason: string): Record<string, string> {
  *  缺失而制造噪音。 */
 export function tryAuthHeaders(): Record<string, string> | null {
   if (process.env.NODE_ENV !== "production" && LOCAL_TEST_MODE) {
-    return { Authorization: "Bearer local-test-token", "x-user-id": "0" };
+    return { Authorization: "Bearer local-test-token", "x-user-id": String(LOCAL_TEST_USER_ID) };
   }
   const token = getStoredToken();
   const userId = getStoredUser()?.id;

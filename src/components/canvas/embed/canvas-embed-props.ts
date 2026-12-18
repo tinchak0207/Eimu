@@ -11,4 +11,6 @@ export interface CanvasEmbedProps {
   expanded?: boolean;
   /** 展开/收合切换：compact 时显示「展开」、全屏时显示「收合」。 */
   onToggleExpand?: () => void;
+  /** 画布是否是前台工作面（默认 true）。false 时保持挂载但不响应全局快捷键。 */
+  active?: boolean;
 }

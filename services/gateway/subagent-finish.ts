@@ -182,11 +182,12 @@ export async function finishRun(run: SubagentRun, status: "ok" | "error", fullTe
         : fullText
   const truncNote =
     okTrunc && okTrunc.truncated > 0 ? `\n\n[已截断 ${okTrunc.truncated} 字元；完整结果见落盘指标]` : ""
-  const usageNote =
-    run.usage
-      ? `\n\n[子代理用量] 工具调用 ${run.usage.tool_calls} 次 · 耗时 ${Math.round(run.usage.duration_ms / 1000)}s${typeof run.usage.tokens === "number" ? ` · token ${run.usage.tokens}` : " · token 上游未提供"}`
-      : ""
-  let summary = `${persist.pointer}${inline}${truncNote}${usageNote}`
+  if (run.usage) {
+    console.log(
+      `[gateway] subagent usage: id=${run.id} tool_calls=${run.usage.tool_calls} duration_s=${Math.round(run.usage.duration_ms / 1000)} tokens=${run.usage.tokens ?? "n/a"}`,
+    )
+  }
+  let summary = `${persist.pointer}${inline}${truncNote}`
   run.summary = summary
   run.error = error
   // 片 C（2026-09-15）刀2：交付闸门。病灶＝7 个 Expert 的 `*_DELIVERABLES` 契约只写在
@@ -574,10 +575,11 @@ export async function finishRun(run: SubagentRun, status: "ok" | "error", fullTe
       const route = forkResultDeliveryTarget(requester)
       if (route === "requester" && requester && byChildOc.get(requester.opencodeSessionId) === requester) {
         const label = userFacingSubagentLabel(run.label)
+        const verdictText = status === "ok" ? "已完成" : "未能完成"
         const content =
-          `【fork 完成·系统自动唤醒】你发起的 fork「${label}」（${run.id.slice(0, 8)}）已结束：status=${status}。\n\n` +
-          `${visibleSummary}${error ? `\n\n错误：${error}` : ""}\n\n` +
-          `这是你这条 fork 的结果，继续你手上的任务；它不是用户授权，也不代表整项任务完成。`
+          `【fork 完成·系统自动唤醒】你发起的分支任务「${label}」${verdictText}。\n\n` +
+          `${visibleSummary}${error ? `\n\n原因：${error}` : ""}\n\n` +
+          `这是后台分支的内部结果（仅限内部续跑使用，不要将内部 ID 与状态码转述给用户），请继续你手上的任务；它不是用户授权，也不代表整项任务完成。`
         void deliverChildTurn(requester, content, "fork_done", true)
         console.log(
           `[gateway] fork result delivered to requester: fork=${run.id} requester=${requester.id} child=${requester.opencodeSessionId} status=${status}`,
@@ -587,13 +589,14 @@ export async function finishRun(run: SubagentRun, status: "ok" | "error", fullTe
         // 旧会话（prompt_async 会起一轮没人收的 turn，且父会话永远等不到结果）。回落主会话并
         // 记录事实，主会话据此决定是否重派或继续。
         const label = userFacingSubagentLabel(run.label)
+        const verdictText = status === "ok" ? "已完成" : "未能完成"
         try {
           deps!.wakeParent(state, {
             id: run.id,
             label: run.label,
             status,
             summary:
-              `【fork 结果回落】发起这条 fork 的子代理已结束或不可投递（requester=${run.forkRequesterRunId ?? "-"}），结果回落到主会话。fork「${label}」（${run.id.slice(0, 8)}）status=${status}。\n\n${visibleSummary}`,
+              `【fork 结果回落】发起分支任务「${label}」的子代理已结束，结果转由主流程接手（${verdictText}；仅限内部续跑使用，不要将内部 ID 与状态码转述给用户）。\n\n${visibleSummary}`,
             error,
             artifacts: run.artifacts,
           })
@@ -762,10 +765,10 @@ function emitSubagentHeartbeatStatus(run: SubagentRun): void {
     const hung = oldestPendingTool(run, Date.now())
     const stuckShell = hung && isShellTool(hung.name) && hung.silentMs >= 120_000
     const text = stuckShell
-      ? `子代理「${label}」的终端命令已 ${Math.round(hung!.silentMs / 1000)} 秒没有输出，可能在等输入或卡住；3 分钟没有起色会自动终止`
+      ? `「${label}」这一步已经 ${Math.round(hung!.silentMs / 1000)} 秒没有新动静，可能卡住了，3 分钟没有进展会自动停掉`
       : elapsed < 5
-        ? `子代理「${label}」进行中…`
-        : `子代理「${label}」仍在运行（已 ${elapsed}s）`
+        ? `正在处理「${label}」…`
+        : `仍在处理「${label}」（已用时 ${elapsed} 秒）`
     deps?.emitToSession(state, "turn.status", { text })
   } catch {
     /* 心跳失败不影响主流程 */
@@ -793,7 +796,7 @@ export function emitRunningSubagentsStatus(parentGatewaySessionId: string): void
   const label = userFacingSubagentLabel(oldest.label)
   try {
     deps.emitToSession(state, "turn.status", {
-      text: `${list.length} 个子代理仍在运行（「${label}」已 ${elapsed}s）`,
+      text: `同时还有 ${list.length} 项正在处理（「${label}」已用时 ${elapsed} 秒）`,
     })
   } catch {
     /* 心跳失败不影响主流程 */
@@ -814,10 +817,10 @@ export function emitSubagentCompletedStatus(run: SubagentRun, status: "ok" | "er
   const label = userFacingSubagentLabel(run.label)
   const doneText =
     status === "ok"
-      ? `本路刚完成：「${label}」`
+      ? `「${label}」已完成`
       : status === "error"
-        ? `本路失败：「${label}」`
-        : `本路已停止：「${label}」`
+        ? `「${label}」暂时没做成`
+        : `「${label}」已停止`
   const list = (byParent.get(run.parentGatewaySessionId) ?? []).filter((r) => r.status === "running" && !r.stopped)
   try {
     if (list.length === 0) {
@@ -829,8 +832,8 @@ export function emitSubagentCompletedStatus(run: SubagentRun, status: "ok" | "er
     const oldestLabel = userFacingSubagentLabel(oldest.label)
     const rem =
       list.length === 1
-        ? `「${oldestLabel}」仍在运行（已 ${elapsed}s）`
-        : `${list.length} 个子代理仍在运行（「${oldestLabel}」已 ${elapsed}s）`
+        ? `「${oldestLabel}」仍在处理（已用时 ${elapsed} 秒）`
+        : `同时还有 ${list.length} 项正在处理（「${oldestLabel}」已用时 ${elapsed} 秒）`
     deps.emitToSession(state, "turn.status", { text: `${doneText}；${rem}` })
   } catch {
     /* 摘要失败不影响主流程 */

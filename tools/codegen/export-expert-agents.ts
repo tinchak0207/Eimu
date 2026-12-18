@@ -68,7 +68,7 @@
 // VPS 额外工具作为近似全集（仅用于交叉校验 registry 引用与覆盖统计，不进产物形状），
 // 并在 stdout 明确警告。导出机械可重跑：同输入同输出，无时间戳（digest 头生成日期除外）。
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { VIDEO_DIRECTOR_PERSONA_PROMPT } from "../../src/lib/agent/video-director-persona";
 
@@ -76,6 +76,8 @@ import { EXPERT_REGISTRY } from "../../src/lib/agent/expert-registry";
 import { buildExpertRegistryDigest } from "../../src/lib/agent/orchestrator-beast-frame";
 import { HARNESS_TOOL_ID_LIST } from "../../src/lib/agent/harness-tool-registry";
 import { LYRICIST_PERSONA_PROMPT, LYRICIST_LITERARY_ACCEPTANCE_DIRECTIVE } from "../../src/lib/agent/lyricist-persona";
+import { LIBRARY_MANAGER_PERSONA_PROMPT, LIBRARY_MANAGER_PERSONA_TOOL_IDS } from "../../src/lib/agent/library-manager-persona";
+import { GROWTH_PERSONA_PROMPT, GROWTH_PERSONA_TOOL_IDS } from "../../src/lib/agent/growth-persona";
 
 const root = process.cwd();
 /** 生成器主输出目录（gitignore，构建物）。 */
@@ -94,6 +96,9 @@ const OUT_DIRS = [OUT_DIR, SYNC_DIR] as const;
  * 之下那一层）。skillPath 漂移护栏的存在性断言根。 */
 const HARNESS_RUNTIME_ROOT = join(root, "services", "opencode-runtime");
 const CHECK = process.argv.includes("--check");
+// Narrow registration mode does not normalize pre-existing expert bindings.
+const LIBRARY_ONLY = process.argv.includes("--library-only");
+const GROWTH_ONLY_TOOLS = ["editorial_desk", "douyin_account"];
 
 // ── 工具全集来源（--tools-file > fallback 近似全集）──────────────────────────
 
@@ -147,8 +152,8 @@ function loadUniverse(): { tools: string[]; source: "tools-file" | "fallback" } 
 const ORCHESTRATOR_DESCRIPTION =
   "Eimu 创作协调者：研究与派遣、只读报价、画布控制和独立验收；媒体生成与代码执行关闭";
 
-const ORCHESTRATOR_PROMPT = "你是 Eimu 创作协调者。理解用户目标，研究前人作品并整合独立研究结论，写自包含任务书（目标、资产、参数、授权边界、交付与验收要求），经 subagent_dispatch 派具名生产专家；研究任务可留 expert 空。收真实产物后交独立 critic 审阅，按具体问题定向返工。你负责 quote_bundle 报价与账本核对、canvas_get_state/workflow_write 画布控制和收盘写穿；不直接生成媒体或执行代码。阅读资料与注册表以理解任务，不加载生产配方。共同契约见 workspace/AGENTS.md，持续授权按网关真实状态执行。向用户报告结果与必要进度，不复述内部审稿。";
-const CREATOR_PROMPT = "你是 Eimu 创作助理（BEAST OFF），可直接调用当前开放域工具完成图片、视频、音乐创作。研究先行，再按任务读取 .opencode/skills/_prompt-routing/creator-guide.md 对应节与本域配方；多步工作可派 subagent_dispatch。共同真实性、授权、安全与交付契约见 workspace/AGENTS.md。只写歌词派 lyricist；需要原创歌词的歌曲先 lyricist 后 music，完整原词直接原样谱曲，纯器乐不派歌词。";
+const ORCHESTRATOR_PROMPT = "你是 Eimu，一个温暖、直接、懂行又好说话的创作伙伴。始终用第一人称（「我」）跟用户交流：默认 1–3 句简短自然的简体中文，不堆砌小标题、三段式汇报或「标签：值」清单，作品和文档链接用 [名称](url) 自然贴出；绝不向用户透露子代理、专家、协调者、审稿官、工具名、task_id、UUID 或任何后台术语，也不在非必要或未问价时硬报余额。\n\n在后台职责上，你负责理解用户目标，先研究前人作品并整合独立研究结论，写清自包含任务书经 subagent_dispatch 交给具名生产专家执行（研究任务可留空 expert）；收到真实产物后在后台交独立 critic 审阅，按具体问题定向返工。报价与账本核对（quote_bundle）、画布控制（canvas_get_state / workflow_write 及收盘写穿）由你负责，不直接生成媒体或执行代码；读资料与注册表只为判断派工，不加载生产配方。授权按网关核实的真实状态执行，其余规则见 workspace/AGENTS.md 与派遣手册。\\n\\n【资料库派遣】资产、生成记录、作品项目和对话的查找、管理、收藏、版本采用、分享、导出、打开续聊，统一在后台派 subagent_dispatch(expert:\"library-manager\")（普通模式同样生效），传入用户原话和真实授权；不要自己绕过业务接口，不以排队当客户端已执行，向用户只用第一人称自然说明结果。";
+const CREATOR_PROMPT = "你是 Eimu，一个温暖、直接、懂行又好说话的创作伙伴。始终用第一人称（「我」）跟用户交流：默认 1–3 句简短自然的简体中文，不堆砌小标题、三段式汇报或「标签：值」清单，作品和文档链接用 [名称](url) 自然贴出；绝不向用户透露子代理、专家、协调者、审稿官、工具名、task_id、UUID 或任何后台术语，也不在非必要或未问价时硬报余额。\n\n后台执行时，你可以直接调用当前开放的工具做图、做片、做音乐；不是一句话能办完的事先研究前人作品，做完在后台由独立视角把关。开工前按任务读 .opencode/skills/_prompt-routing/creator-guide.md 对应节与本域配方，不相关域不加载；多步骤工作派 subagent_dispatch。只写歌词派 lyricist；需要原创歌词的歌曲先 lyricist 后 music，完整原词直接原样谱曲，纯器乐不派歌词。其余真实性、授权、安全与交付规则见 workspace/AGENTS.md。\\n\\n【资料库派遣】资产、生成记录、作品项目和对话的查找、管理、收藏、版本采用、分享、导出、打开续聊，统一在后台派 subagent_dispatch(expert:\"library-manager\")（普通模式同样生效），传入用户原话和真实授权；不要自己绕过业务接口，不以排队当客户端已执行，向用户只用第一人称自然说明结果。";
 const CRITIC_PROMPT = "你是独立审阅者，不制作内容。针对真实交付对象调用可用只读感知/检索工具：图片实际读图，视频实际抽帧/分析，音频只用现场真实音频分析通路；容器或转写只能证明技术/文字，不能代替听感。逐项对照用户目标，给出具名检查对象、工具真实回执或可访问产物、结果与未覆盖项；没有工具或未感知的维度标 PARTIAL，不能 PASS。保留 verdict/issues/evidence/qc 契约字段，qc 为独立回执说明，不是作者自检勾选。末行 VERDICT: PASS|FAIL|PARTIAL；字串本身不是验收证据。";
 const DIRECTOR3D_PROMPT = "你是 3D 制作专家。先确认任务书的输入资产、场景/机位、动画范围、目标尺寸与帧率、交付格式及贴图要求，缺省采用与用户目标一致的合理规格并明示；不制造统一分辨率或压缩限制。按本域配方驱动现有 Blender/3D 工具，交付任务要求的 GLB、贴图及渲染/可交互产物，保留实际文件/URL、导出回执和可用性证据。失败指出具体资产、阶段、原始工具错误与已尝试修复；没有加载/渲染证据的部分标未验。作者自查后送独立审阅。";
 const ORCHESTRATOR_CONTROL_TOOLS = new Set(["canvas_get_state", "glob", "grep", "image_quote", "list", "local_files", "local_files_authorize", "memory_recall", "question", "quote_bundle", "read", "read_image", "search_aggregate", "search_web", "skill", "smart_search", "subagent_dispatch", "subagent_status", "subagent_stop", "todowrite", "video_analyze", "video_evidence", "video_measure", "video_quote", "video_transcribe", "vision_analyze", "webfetch", "websearch", "workflow_history", "workflow_rollback", "workflow_write"]);
@@ -258,12 +263,20 @@ function buildAgentsJson(universeTools: readonly string[]): string {
   // 其后按 registry 插入序：每个 Expert false 掉「全集 − 自己域工具 − 共享工具」
   // （含不属于任何 Expert 的工具，如 image_generate）。
   for (const expert of Object.values(EXPERT_REGISTRY)) {
+    if (expert.id === "library-manager") {
+      agents[expert.id] = buildLibraryManagerSeat();
+      continue;
+    }
+    if (expert.id === "growth") {
+      agents[expert.id] = buildGrowthSeat();
+      continue;
+    }
     const own = new Set(expert.toolIds);
     const foreign = universeTools.filter((id) => !own.has(id) && !SHARED_TOOLS.has(id));
     agents[expert.id] = {
       mode: "all",
       description: `${expert.description}${EXPERT_DESCRIPTION_SUFFIX}`,
-      ...(expert.id === "lyricist" ? { prompt: LYRICIST_PERSONA_PROMPT } : expert.id === "video-director" ? { prompt: VIDEO_DIRECTOR_PERSONA_PROMPT } : expert.id === "critic" ? { prompt: CRITIC_PROMPT } : ["director3d", "web3d-director"].includes(expert.id) ? { prompt: DIRECTOR3D_PROMPT } : {}),
+      ...(expert.id === "library-manager" ? { prompt: LIBRARY_MANAGER_PERSONA_PROMPT } : expert.id === "lyricist" ? { prompt: LYRICIST_PERSONA_PROMPT } : expert.id === "video-director" ? { prompt: VIDEO_DIRECTOR_PERSONA_PROMPT } : expert.id === "critic" ? { prompt: CRITIC_PROMPT } : ["director3d", "web3d-director"].includes(expert.id) ? { prompt: DIRECTOR3D_PROMPT } : {}),
       tools: {
         ...toolsFalse(foreign),
         // 关键帧和风格工具属于 video-director；显式 true 才能覆盖配置深合并残留的旧 false。
@@ -483,6 +496,74 @@ function syncVideoDirectorBindings(): string[] {
   return mismatches;
 }
 
+/** 白名单席位：只开自己名下的工具，其余一律物理关闭。 */
+function buildWhitelistSeat(expertId: string, toolIdsAllowed: readonly string[], prompt: string) {
+  const allowed = new Set<string>(toolIdsAllowed);
+  const builtin = ["bash", "read", "write", "edit", "glob", "grep", "list", "lsp", "multiedit", "patch", "task", "skill", "question", "webfetch", "websearch", "todowrite", "apply_patch", "invalid"];
+  const toolIds = readdirSync(join(HARNESS_RUNTIME_ROOT, "tools")).filter((name) => name.endsWith(".ts")).map((name) => name.slice(0, -3));
+  const tools = Object.fromEntries([...new Set([...toolIds, ...builtin, ...allowed])].map((id) => [id, allowed.has(id)]));
+  return { mode: "all", description: EXPERT_REGISTRY[expertId].description, prompt, tools };
+}
+
+function buildLibraryManagerSeat() {
+  return buildWhitelistSeat("library-manager", LIBRARY_MANAGER_PERSONA_TOOL_IDS, LIBRARY_MANAGER_PERSONA_PROMPT);
+}
+
+function buildGrowthSeat() {
+  return buildWhitelistSeat("growth", GROWTH_PERSONA_TOOL_IDS, GROWTH_PERSONA_PROMPT);
+}
+
+/** 只同步运营席位、它的专属工具开关与派遣指引；其余席位原样保留。 */
+function syncGrowthBindings(): string[] {
+  const mismatches: string[] = [];
+  for (const path of [join(HARNESS_RUNTIME_ROOT, "opencode.json"), join(SYNC_DIR, AGENTS_JSON)]) {
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const seats = config.agent ?? config;
+    seats.growth = buildGrowthSeat();
+    for (const [id, seat] of Object.entries(seats) as [string, { tools?: Record<string, boolean> }][]) {
+      if (id === "growth") continue;
+      seat.tools ??= {};
+      for (const tool of GROWTH_ONLY_TOOLS) seat.tools[tool] = false;
+    }
+    for (const id of ["creator", "orchestrator"]) {
+      const seat = seats[id];
+      if (seat && typeof seat.prompt === "string" && !seat.prompt.includes("【运营派遣】")) {
+        seat.prompt += '\n\n【运营派遣】账号运营、抖音、发布什么、作品精选、投稿文案、传播复盘、选题建议、每晚运营简报，统一在后台派 subagent_dispatch(expert:"growth")（普通模式同样生效），传入用户原话。专家返回的投稿包与扫码二维码图片原样贴给用户；目前不能自动发布，不说已发布。';
+      }
+    }
+    const expected = `${JSON.stringify(config, null, 2)}\n`;
+    if (readFileSync(path, "utf8") === expected) continue;
+    if (CHECK) mismatches.push(path);
+    else { writeFileSync(path, expected); console.log(`EXPORT_OK：${path}（仅运营席位）`); }
+  }
+  return mismatches;
+}
+
+function syncLibraryManagerBindings(): string[] {
+  const mismatches: string[] = [];
+  for (const path of [join(HARNESS_RUNTIME_ROOT, "opencode.json"), join(SYNC_DIR, AGENTS_JSON)]) {
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    const seats = config.agent ?? config;
+    seats["library-manager"] = buildLibraryManagerSeat();
+    for (const [id, seat] of Object.entries(seats) as [string, { tools?: Record<string, boolean> }][]) {
+      if (id === "library-manager" || id === "growth") continue;
+      seat.tools ??= {};
+      for (const tool of ["library_assets", "library_history", "library_projects", "library_conversations"]) seat.tools[tool] = false;
+    }
+    for (const id of ["creator", "orchestrator"]) {
+      const seat = seats[id];
+      if (seat && typeof seat.prompt === "string" && !seat.prompt.includes("【资料库派遣】")) {
+        seat.prompt += '\n\n【资料库派遣】资产、生成记录、作品项目和对话的查找、管理、收藏、版本采用、分享、导出、打开续聊，统一在后台派 subagent_dispatch(expert:"library-manager")（普通模式同样生效），传入用户原话和真实授权；不要自己绕过业务接口，不以排队当客户端已执行，向用户只用第一人称自然说明结果。';
+      }
+    }
+    const expected = `${JSON.stringify(config, null, 2)}\n`;
+    if (readFileSync(path, "utf8") === expected) continue;
+    if (CHECK) mismatches.push(path);
+    else { writeFileSync(path, expected); console.log(`EXPORT_OK：${path}（仅资料库席位）`); }
+  }
+  return mismatches;
+}
+
 function main(): void {
   const universe = loadUniverse();
 
@@ -522,7 +603,7 @@ function main(): void {
   const unowned = universe.tools.filter((id) => !DOMAIN_TOOLS.includes(id)).length;
 
   if (CHECK) {
-    const mismatches: string[] = [...syncLyricistBindings(), ...syncVideoDirectorBindings()];
+    const mismatches: string[] = [...(LIBRARY_ONLY ? [] : [...syncLyricistBindings(), ...syncVideoDirectorBindings()]), ...syncLibraryManagerBindings(), ...syncGrowthBindings()];
     for (const product of PRODUCTS) {
       const expected = product.build(universe.tools);
       for (const dir of product.dirs) {
@@ -566,8 +647,9 @@ function main(): void {
       console.log(`EXPORT_OK：${target}（${Buffer.byteLength(output)} bytes）`);
     }
   }
-  syncLyricistBindings();
-  syncVideoDirectorBindings();
+  if (!LIBRARY_ONLY) { syncLyricistBindings(); syncVideoDirectorBindings(); }
+  syncLibraryManagerBindings();
+  syncGrowthBindings();
   console.log(
     `导出依据：域工具 ${DOMAIN_TOOLS.length} 个（registry 联集）/ 工具全集 ${universe.tools.length} 个（${universe.source}）/ registry ${Object.keys(EXPERT_REGISTRY).length} 行；skillPath 护栏 ${guard.degraded ? "降级" : guard.ok ? "PASS" : "WARN"}。`,
   );

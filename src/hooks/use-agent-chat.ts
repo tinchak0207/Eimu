@@ -23,6 +23,7 @@ import {
   listAgentSessions,
   patchAgentSessionMemory,
   requestSseTicket,
+  AgentChatError,
   type DirectSendCapability,
 } from "@/lib/agent/agent-chat-client";
 import { normalizeOpenCodeMessages } from "@/lib/agent/agent-chat-history-normalize";
@@ -49,6 +50,8 @@ import { useAgentChatCommands } from "./use-agent-chat/commands";
 let sessionTouchedInThisVisit = false;
 
 // ─────────────────────────── hook
+
+const HISTORY_TAIL_LIMIT = 40;
 
 export function useAgentChat(options?: UseAgentChatOptions): UseAgentChatReturn {
   const { onCanvasEvent, canvasStateProvider, onSendBlockedByAuth } = options ?? {};
@@ -661,26 +664,31 @@ export function useAgentChat(options?: UseAgentChatOptions): UseAgentChatReturn 
         //   { messages, event_counter, replay_first_id, fallback?:"replay_only" }。
         // fetch 失败／normalize 契约漂移 → null＝降级讯号（等价旧 catch 降级，
         // 不往上抛错）。
-        const historyPromise = fetchAgentSessionMessages(targetSessionId)
-              .then((history) => {
-                const { items } = normalizeOpenCodeMessages(history.messages);
-                // 可用性判定——任一不满足即降级，宁可走旧路也不blank欺场：
-                //   * 网关标 fallback:"replay_only" = 全量历史不可得；
-                //   * 重建不出任何条目时若照样 restore+游标=event_counter，
-                //     ≤counter 的回放帧会被 reducer 去重守卫全吞，画面彻底空白，
-                //     语义劣于现行路径（空会话 counter=0 也落入此分支，降级后
-                //     与现行 reset+openConnection(0) 完全等价）。
-                if (history.fallback === "replay_only" || items.length === 0) return null;
-                // 游标必取 event_counter：重建已涵盖 ≤counter 的全部内容，
-                // SSE 只收其后的增量帧——取 0 会双渲（铁律）。
-                return { items, cursor: history.event_counter };
-              })
-              .catch(() => null);
+        const buildHistory = (history: Awaited<ReturnType<typeof fetchAgentSessionMessages>>) => {
+          const { items } = normalizeOpenCodeMessages(history.messages);
+          // 可用性判定——任一不满足即降级，宁可走旧路也不blank欺场：
+          //   * 网关标 fallback:"replay_only" = 全量历史不可得；
+          //   * 重建不出任何条目时若照样 restore+游标=event_counter，
+          //     ≤counter 的回放帧会被 reducer 去重守卫全吞，画面彻底空白，
+          //     语义劣于现行路径（空会话 counter=0 也落入此分支，降级后
+          //     与现行 reset+openConnection(0) 完全等价）。
+          if (history.fallback === "replay_only" || items.length === 0) return null;
+          // 游标必取 event_counter：重建已涵盖 ≤counter 的全部内容，
+          // SSE 只收其后的增量帧——取 0 会双渲（铁律）。
+          return { items, cursor: history.event_counter, partial: history.partial === true };
+        };
+        // 2026-11-29 懒加载：先拿最近 40 条（~50ms）立刻上屏，全史同时发射、到了再无缝补齐更早消息。
+        // 全史先到则直接用全史；尾部不可用（旧网关忽略 limit 时等同全史）则等全史。
+        const fullPromise = fetchAgentSessionMessages(targetSessionId).then(buildHistory).catch(() => null);
+        const tailPromise = fetchAgentSessionMessages(targetSessionId, { limit: HISTORY_TAIL_LIMIT })
+          .then(buildHistory)
+          .catch(() => null);
         // 历史先到先渲染：两段在路上谁先落地谁先见，用户更早看到旧讯息，
         // 不必等票。
-        let restored: { items: AgentTranscriptItem[]; cursor: number } | null = null;
-        if (historyPromise) {
-          const history = await historyPromise;
+        let restored: { items: AgentTranscriptItem[]; cursor: number; partial: boolean } | null = null;
+        {
+          const tail = await tailPromise;
+          const history = tail ?? (await fullPromise);
           // fetch 在路上可能已有更新的切换在飞：序号落后就让位，不渲染错
           // 会话（未 await 的票由其 no-op catch 兜住，不会漏报）。
           if (seq !== connectSeqRef.current || !mountedRef.current) return false;
@@ -689,7 +697,12 @@ export function useAgentChat(options?: UseAgentChatOptions): UseAgentChatReturn 
             dispatch({ type: "restore", items: restored.items, lastEventId: restored.cursor });
           }
         }
-        const ticket = await ticketPromise;
+        const ticket = await ticketPromise.catch((err) => {
+          // The owned history already restored this destination. A temporary ticket
+          // service failure must use the existing reconnect loop, not orphan its canvas.
+          if (restored && err instanceof AgentChatError && (err.status ?? 0) >= 500) return undefined;
+          throw err;
+        });
         if (seq !== connectSeqRef.current || !mountedRef.current) return false;
         sessionIdRef.current = targetSessionId;
         setSessionId(targetSessionId);
@@ -706,6 +719,16 @@ export function useAgentChat(options?: UseAgentChatOptions): UseAgentChatReturn 
           // 取舍：若票失败走外层 catch，已渲染的历史 items 留在画面——用户看得到
           // 内容＋错误横幅/notice，而非旧版「空白＋错误」，判定可接受。
           await openConnection(restored.cursor, ticket);
+          if (restored.partial) {
+            const tailCursor = restored.cursor;
+            // 补齐更早消息：仅当这段时间内没有任何新帧被应用（游标未动）才整体替换——
+            // 全史快照涵盖 ≤其游标的一切，SSE 已开则重复帧被去重守卫吞掉；游标动过就保留尾部不冒险覆盖。
+            void fullPromise.then((full) => {
+              if (!full || seq !== connectSeqRef.current || !mountedRef.current) return;
+              if (sessionIdRef.current !== targetSessionId || stateRef.current.lastEventId !== tailCursor) return;
+              dispatch({ type: "restore", items: full.items, lastEventId: full.cursor });
+            });
+          }
         } else {
           // 历史不可得（fetch 失败／replay_only／空 items）：降级走现行路径；
           // reset 放在票成功＋身份切换之后（与现行顺序语义一致，序号守卫

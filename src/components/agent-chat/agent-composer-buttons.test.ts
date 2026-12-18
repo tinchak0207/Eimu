@@ -177,7 +177,7 @@ test("送出钮：字面契约不回归，sending 时只换图标与 aria-busy",
 
 test("输入区其余契约不动：disabled / canSend / autoGrow", () => {
   assert.match(composer, /disabled=\{disabled\}/);
-  assert.match(composer, /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length, P\.attachments\);/);
+  assert.match(composer, /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length \+ libraryRefs\.length, P\.attachments\);/);
   assert.match(composer, /function autoGrow\(el: HTMLTextAreaElement\)/);
   assert.match(composer, /autoGrow\(event\.currentTarget\)/);
   assert.match(composer, /textareaRef\.current\.style\.height = "auto"/);

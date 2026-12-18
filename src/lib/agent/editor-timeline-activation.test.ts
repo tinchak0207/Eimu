@@ -271,9 +271,9 @@ test("刀3：EDITOR_PERSONA_TOOL_IDS 完整覆盖剪辑域十件套，且全部�
   for (const id of EDITOR_PERSONA_TOOL_IDS) {
     assert.ok(HARNESS_TOOL_IDS.has(id), `persona 工具 id「${id}」不在 harness-tool-registry 真源集（幻影工具）`);
   }
-  // 剪辑域十件套不得新增第 11 个 timeline_* id（硬禁令）
-  const timelineStar = EDITOR_PERSONA_TOOL_IDS.filter((id) => id.startsWith("timeline_"));
-  assert.equal(timelineStar.length, 8, `timeline_* 应为既有八件套，实为 ${timelineStar.length}`);
+  // 旧十件套不得再新增 timeline_* id（硬禁令）；v2 工作面族（timeline_v2_*，2026-11-29）单列。
+  const timelineStar = EDITOR_PERSONA_TOOL_IDS.filter((id) => id.startsWith("timeline_") && !id.startsWith("timeline_v2_"));
+  assert.equal(timelineStar.length, 8, `旧 timeline_* 应为既有八件套，实为 ${timelineStar.length}`);
 });
 
 test("刀3：skillPaths 进 Expert 注册表摘要（buildExpertLine）——beast ON 默认注入，不再标「未配置」", () => {

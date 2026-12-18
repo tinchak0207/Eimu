@@ -34,6 +34,8 @@ export interface HistoryGridProps {
   onRerunVariant?: (entry: HistoryEntry) => void;
   /** REQ-D1：溯源抽屉入口（与灯箱共用页面级单例抽屉）。 */
   onShowLineage?: (entry: HistoryEntry) => void;
+  /** 资料库半屏面板精简操作条：透传给 HistoryCard，最多保留 4 颗核心按钮。 */
+  compactActions?: boolean;
 }
 
 export function HistoryGrid({
@@ -54,6 +56,7 @@ export function HistoryGrid({
   onRerun,
   onRerunVariant,
   onShowLineage,
+  compactActions = false,
 }: HistoryGridProps) {
   const sentinelRef = useRef<HTMLDivElement>(null);
   /** 放在 ref 里，这样 observer 不必因为回调变化而反复重建。 */
@@ -121,6 +124,7 @@ export function HistoryGrid({
                 {...(onRerun ? { onRerun } : {})}
                 {...(onRerunVariant ? { onRerunVariant } : {})}
                 {...(onShowLineage ? { onShowLineage } : {})}
+                compactActions={compactActions}
               />
             ))}
           </div>

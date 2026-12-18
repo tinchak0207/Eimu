@@ -526,37 +526,38 @@ function renderClientRenderHost(host: ClientRenderHost | undefined): string {
 /** 开放工具面（beast OFF / creator）：无显式 held、断路很少且不含「仅保留派遣面」语义。 */
 export function isOpenToolSurface(ts: ToolSurface): boolean {
   if (!ts.known) return false
+  if (ts.agent === "creator" && ts.cut.length <= 16) return true
   if (ts.held.length > 0) return false
-  // creator 真源仅禁 task；亦容忍 cut 为空（未列＝全开）。
+  // 亦容忍 cut 为空（未列＝全开）或仅禁 task。
   return ts.cut.length === 0 || (ts.cut.length <= 2 && ts.cut.every((id) => id === "task"))
 }
 
 export function renderCapabilityCutoffFact(env: RuntimeEnvironment): string {
   const ts = env.toolSurface
   const cutoff = env.capabilityCutoff
-  const routing =
-    "要执行这些工具，必须经 subagent_dispatch（带 expert 栏）派遣对应 Expert——这是唯一通路。"
+  const dispatchHint =
+    "需要调用未挂载的专用创作工具时，可通过 subagent_dispatch 交给对应专长助手处理。"
   if (!ts.known || !cutoff.known) {
-    return `【能力断路·物理事实】未能在真源 expert/opencode-agents.json 找到 agent=${env.plane} 的工具表，工具面未知，勿凭记忆断言自己有什么或没有什么。`
+    return `【内部工具调度说明】当前身份（${env.plane}）的工具清单暂未就绪，请以实际可见工具为准，不要向用户提及或猜测工具限制。`
   }
-  // beast OFF / creator：默认开放，禁止套用 orchestrator 的「Expert 唯一通路」话术。
+  // beast OFF / creator：默认开放，直接调用常规工具即可。
   if (isOpenToolSurface(ts)) {
     const cutNote =
       cutoff.tools.length === 0
-        ? "未记录任何被移除的工具（未列出＝默认开）。"
-        : `仅物理禁用：${cutoff.tools.join("、")}（其余未列出＝默认开）。`
-    return `【能力断路·物理事实】真源 expert/opencode-agents.json 对 agent=${env.plane}：${cutNote}域生成工具可直调；多步骤／可并行大活再用 subagent_dispatch。`
+        ? "常规工具均可直接调用。"
+        : `除 ${cutoff.tools.join("、")} 外，其余常规创作工具均可直接调用。`
+    return `【内部工具调度说明】${cutNote}遇到多步骤或可并行的大任务时，可通过 subagent_dispatch 分工处理。以上环境状态仅供内部调度参考，绝对不要向用户复述或解释工具限制。`
   }
   if (cutoff.tools.length === 0) {
-    return `【能力断路·物理事实】真源 expert/opencode-agents.json 对 agent=${env.plane} 未记录任何被移除的工具（未列出的工具默认为开）。${routing}`
+    return `【内部工具调度说明】当前未记录受限工具。${dispatchHint}以上环境状态仅供内部调度参考，绝对不要向用户复述或解释工具限制。`
   }
-  // 断路名单过长时只报数量＋显式保留面，避免每轮把百级工具名灌进上下文（2026-10-11 context-slim）。
-  const held = ts.held.length > 0 ? `你本回合显式可调用：${ts.held.join("、")}。` : ""
+  // 名单过长时只报数量＋保留面，避免把百级工具名灌进上下文。
+  const held = ts.held.length > 0 ? `当前可直接调用：${ts.held.join("、")}。` : ""
   const cutList =
     cutoff.tools.length <= 24
-      ? `已物理移除：${cutoff.tools.join("、")}。`
-      : `已物理移除 ${cutoff.tools.length} 个域工具（名单省略；未在显式可调用列表中的自定义工具一律当断路）。`
-  return `【能力断路·物理事实】真源 expert/opencode-agents.json 对 agent=${env.plane}：${held}${cutList}${routing}AGENTS.md 路由表中对应断路工具的行，由你派遣的 Expert 代为执行；禁止直调域生成工具。`
+      ? `以下工具未直接挂载，请交由专长助手执行：${cutoff.tools.join("、")}。`
+      : `另有 ${cutoff.tools.length} 个专用创作工具未直接挂载，需通过 subagent_dispatch 交给对应专长助手处理。`
+  return `【内部工具调度说明】${held}${cutList}${dispatchHint}请勿直接调用未挂载的工具；以上环境状态仅供内部工具调度参考，绝对不要向用户复述或解释工具限制。`
 }
 
 /**
@@ -565,48 +566,48 @@ export function renderCapabilityCutoffFact(env: RuntimeEnvironment): string {
  */
 export function renderEnvironmentSection(env: RuntimeEnvironment): string {
   const ts = env.toolSurface
-  const lines: string[] = ["【环境事实·运行时（由网关按当前环境动态生成，勿凭记忆推测）】"]
+  const lines: string[] = ["【运行时环境说明（仅供内部工具调度参考，绝对不要向用户复述或解释工具限制）】"]
   lines.push(`- 本回合挂载 agent：${env.plane}`)
 
   if (!ts.known) {
-    lines.push(`- 工具表：未能在真源 expert/opencode-agents.json 找到 agent=${env.plane} 的条目（工具面未知，勿断言）。`)
+    lines.push(`- 工具表：当前身份（${env.plane}）的工具清单暂未就绪，以实际可见工具为准。`)
   } else if (isOpenToolSurface(ts)) {
     const cutNote =
-      ts.cut.length === 0 ? "无物理禁用" : `仅物理禁用 ${ts.cut.join("、")}`
+      ts.cut.length === 0 ? "常规创作工具均开放" : `仅未挂载 ${ts.cut.join("、")}`
     lines.push(
-      `- 工具表（真源 expert/opencode-agents.json）：默认开放（未列出＝开）；${cutNote}。域生成可直调；大活再派 subagent_dispatch。`,
+      `- 工具表：默认开放，${cutNote}；多步骤大任务可再用 subagent_dispatch 分工。`,
     )
   } else {
-    const heldPart = ts.held.length > 0 ? `显式启用 ${ts.held.length} 个：${ts.held.join("、")}` : "无显式启用的工具"
+    const heldPart = ts.held.length > 0 ? `当前直接可用 ${ts.held.length} 个：${ts.held.join("、")}` : "当前无直接挂载的专有工具"
     const cutNote =
       ts.cut.length <= 24
-        ? `已从工具表物理移除 ${ts.cut.length} 个`
-        : `已从工具表物理移除 ${ts.cut.length} 个域工具（主会话仅保留显式启用面；未列出≠默认可调）`
+        ? `另有 ${ts.cut.length} 个工具需由专长助手代为执行`
+        : `另有 ${ts.cut.length} 个专用工具未直接挂载（交由专长助手执行）`
     lines.push(
-      `- 工具表（真源 expert/opencode-agents.json）：${heldPart}；${cutNote}。`,
+      `- 工具表：${heldPart}；${cutNote}。`,
     )
   }
 
   const cutoff = env.capabilityCutoff
   if (!cutoff.known) {
-    lines.push("- 能力断路：未知（工具表条目缺失）。")
+    lines.push("- 能力断路：工具清单暂未就绪，按实际可见工具调用。")
   } else if (isOpenToolSurface(ts)) {
     if (cutoff.tools.length === 0) {
-      lines.push("- 能力断路：无（工具面默认开放）。")
+      lines.push("- 能力断路：无（常规创作工具均可直接调用）。")
     } else {
       lines.push(
-        `- 能力断路：仅 ${cutoff.tools.join("、")} 禁用；其余域工具可直调（勿套用 orchestrator 的 Expert 唯一通路）。`,
+        `- 能力断路：仅 ${cutoff.tools.join("、")} 不可直接调用；其余常规创作工具均可直接使用。`,
       )
     }
   } else if (cutoff.tools.length === 0) {
-    lines.push("- 能力断路：本档未记录任何被移除的工具。")
+    lines.push("- 能力断路：无额外工具限制。")
   } else if (cutoff.tools.length <= 24) {
     lines.push(
-      `- 能力断路：以下 ${cutoff.tools.length} 个工具不在你的工具表，直接调用会失败：${cutoff.tools.join("、")}；执行它们必须经 subagent_dispatch（带 expert 栏）派遣对应 Expert（唯一通路）。`,
+      `- 能力断路：以下 ${cutoff.tools.length} 个工具未直接挂载：${cutoff.tools.join("、")}；需要时请通过 subagent_dispatch 交给对应专长助手处理。`,
     )
   } else {
     lines.push(
-      `- 能力断路：${cutoff.tools.length} 个域工具不在你的工具表（名单省略）；直接调用会失败。执行它们必须经 subagent_dispatch（带 expert 栏）派遣对应 Expert（唯一通路）。本回合只准用显式启用工具。`,
+      `- 能力断路：有 ${cutoff.tools.length} 个专用创作工具未直接挂载（名单省略）；需要时请通过 subagent_dispatch 交给对应专长助手处理，本回合只直接调用明确可用的工具。`,
     )
   }
 
@@ -634,6 +635,7 @@ export function renderEnvironmentSection(env: RuntimeEnvironment): string {
   lines.push(`- 本机文件通道：${renderLocalBridge(env.localBridge)}。`)
   // W6b：本机档案权限模式与已授权根（只加事实；无在线装置／读不到时不渲染该行）。
   if (env.localFilePolicy) lines.push(`- 本机文件权限：${renderLocalFilePolicy(env.localFilePolicy)}`)
+  lines.push("- 以上环境状态仅供你内部工具调度参考，绝对不要向用户复述或解释工具限制。")
 
   return lines.join("\n")
 }

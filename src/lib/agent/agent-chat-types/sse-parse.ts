@@ -539,6 +539,39 @@ export function parseAgentSseEvent(name: string, rawData: string): AgentSseEvent
       if (!requestId) return null;
       return { name, event_id: eventId, data: { request_id: requestId, reason: str(d.reason) ?? "" } };
     }
+    case "timeline.updated": {
+      const timelineId = str(d.timeline_id);
+      const version = num(d.version);
+      if (!timelineId || version === undefined) return null;
+      const actor = d.actor === "human" ? "human" : d.actor === "system" ? "system" : "agent";
+      const ops = Array.isArray(d.ops) ? (d.ops.filter((o) => o && typeof o === "object") as Array<Record<string, unknown>>) : undefined;
+      return {
+        name,
+        event_id: eventId,
+        data: {
+          timeline_id: timelineId,
+          version,
+          actor,
+          diff_summary: str(d.diff_summary) ?? "",
+          ...(d.created === true ? { created: true } : {}),
+          ...(str(d.project_id) ? { project_id: str(d.project_id) } : {}),
+          ...(ops ? { ops } : {}),
+        },
+      };
+    }
+    case "workspace.focus": {
+      const surface = d.surface === "timeline" ? "timeline" : d.surface === "canvas" ? "canvas" : undefined;
+      if (!surface) return null;
+      return { name, event_id: eventId, data: { surface, ...(str(d.timeline_id) ? { timeline_id: str(d.timeline_id) } : {}) } };
+    }
+    case "timeline.look.request":
+    case "timeline.task.request": {
+      const requestId = str(d.request_id);
+      const kind = str(d.kind);
+      if (!requestId || !kind) return null;
+      const args = d.args && typeof d.args === "object" && !Array.isArray(d.args) ? (d.args as Record<string, unknown>) : {};
+      return { name, event_id: eventId, data: { request_id: requestId, kind, args } };
+    }
     case "steer.status": {
       const steerId = str(d.steer_id);
       const status = parseSteerStatus(d.status);

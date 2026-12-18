@@ -217,7 +217,7 @@ test("composer is disabled only when the panel says so, and trims before sending
   // 重构后 canSend 在 send-pipeline 子模组里，参数经 P.* props 解构传入（同一表达式）。
   assert.match(
     composer,
-    /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length, P\.attachments\);/,
+    /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length \+ libraryRefs\.length, P\.attachments\);/,
   );
   // 空消息必须被拒绝：发送前 trim。
   assert.match(composer, /\.trim\(\)/);
@@ -451,7 +451,6 @@ test("D-17 有存档时默认开新对话，不拦人做选择题", () => {
   assert.match(surface, /if \(P\.initialSessionId\) return;/);
   // 存档信息收进一颗默认折起来的按钮，想看的人自己点。
   assert.match(surface, /对话历史/);
-  assert.match(surface, /aria-expanded=\{showHistory \|\| showAssets\}/);
   // 2026-08-21（第三版）：Header 重排——拖拽手柄 + 「AI 助理」+ 呼吸绿点 +
   // 右侧图标组（历史记录/开新对话/收起）。对话流里不再有散落的「对话历史」
   // 文字链接和常驻「已连接」状态行；开新对话留在历史里可切回（留旧开新）。
@@ -480,10 +479,11 @@ test("D-17 有存档时默认开新对话，不拦人做选择题", () => {
   assert.doesNotMatch(surfaceCode, /随时待命/, "常态描述不得回魂");
   assert.doesNotMatch(surfaceCode, /正在重新连接…|会话已结束|连接中…/, "状态文案不再挂在顶栏");
   assert.doesNotMatch(surfaceCode, /更多选项/, "⋯ 选单已退役");
-  // 2026-11-25 暴君裁定：作品／对话历史／资产并入左上角「资料库」单钮；新会话／临时对话／设置在右。
-  assert.match(surface, /aria-label="资料库"/);
-  assert.match(surface, /title="资料库：对话 · 作品 · 资产"/);
-  assert.match(surface, /aria-label="对话历史"/);
+  // 2026-11-25 暴君裁定：作品／对话历史／资产并入左上角「资料库」单钮（LibraryLauncher）；新会话／临时对话／设置在右。
+  const libraryLauncher = read("src/components/library/LibraryLauncher.tsx");
+  assert.match(surface, /<LibraryLauncher\s*\/>/);
+  assert.match(libraryLauncher, /aria-label="资料库"/);
+  assert.match(libraryLauncher, /title="资料库：资产 · 生成历史 · 对话历史"/);
   assert.match(surface, /aria-label="开新对话"/);
   assert.match(surface, /aria-label="临时对话"/);
   assert.match(surface, /aria-label="设置"/);
@@ -492,7 +492,7 @@ test("D-17 有存档时默认开新对话，不拦人做选择题", () => {
   assert.match(surface, /ml-auto flex items-center gap-0\.5/);
   // 2026-09-05 暴君裁定：多功能栏弹窗水平置中（fixed left-1/2 + -translate-x-1/2），
   // 不再挂在按钮右下角（旧 absolute top-full right-0 作废）。
-  assert.match(surface, /fixed left-1\/2 .*-translate-x-1\/2/);
+  assert.match(read("src/components/agent-chat/AgentSettingsPopover.tsx"), /fixed left-1\/2 .*-translate-x-1\/2/);
   assert.doesNotMatch(surface, /top-full right-0/);
 
   /*

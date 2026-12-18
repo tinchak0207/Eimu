@@ -24,7 +24,7 @@ const ONLY = new Set((process.argv.find((a) => a.startsWith("--only=")) || "").s
 const NO_SPEND = process.argv.includes("--no-spend")
 
 function loadKey() {
-  const raw = fs.readFileSync(path.join(ROOT, ".local/state/secrets/.env.biz-key"), "utf8")
+  const raw = fs.readFileSync(process.env.HUMAN_E2E_KEY_FILE || path.join(ROOT, ".local/state/secrets/.env.biz-key"), "utf8")
   const key = raw.match(/sk-biz-[A-Za-z0-9_-]+/)?.[0]
   if (!key) throw new Error("找不到 sk-biz key")
   return key
@@ -32,7 +32,10 @@ function loadKey() {
 
 const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"))
 for (const scene of corpus.scenes) {
-  if (!scene.source?.session || !scene.source.session.startsWith("ses_")) {
+  const currentRequest = scene.source?.kind === "current_user_request" && scene.source.session === null
+    && typeof scene.source.original === "string" && scene.source.original.length >= 8
+    && Array.isArray(scene.turns) && scene.turns[0]?.startsWith(scene.source.original)
+  if (!currentRequest && (!scene.source?.session || !scene.source.session.startsWith("ses_"))) {
     throw new Error(`${scene.id} 没有生产会话来源，拒绝当语料`)
   }
   if (!Array.isArray(scene.turns) || scene.turns.some((t) => typeof t !== "string" || t.length < 8)) {
@@ -43,7 +46,9 @@ for (const scene of corpus.scenes) {
 const KEY = loadKey()
 const AUTH = { authorization: `Bearer ${KEY}` }
 const OUT = `/tmp/human-e2e-${new Date().toISOString().replace(/[:.]/g, "-")}`
-fs.mkdirSync(OUT, { recursive: true })
+process.umask(0o077)
+fs.mkdirSync(OUT, { recursive: true, mode: 0o700 })
+const archive = (file, content) => fs.writeFileSync(file, String(content).split(KEY).join("[REDACTED_BIZ_KEY]"), { mode: 0o600 })
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -429,6 +434,100 @@ async function sceneQuote(scene, reasons) {
   return { sid, turns, seat: facts.seat, projectMode: facts.projectMode, receipts: facts.receipts }
 }
 
+async function sceneTimelineV2(scene, reasons) {
+  const sid = await createSession(`human-e2e-${scene.id}`)
+  const sse = await attach(sid)
+  const turn = await runTurn(sid, scene.turns[0], { sse, spend: false, maxCoins: 0 })
+  if (!turn.done) fail(reasons, `${scene.id} 没有 turn.done${sseNote(sse)}`)
+  if (turn.mediaDone) fail(reasons, `${scene.id} 用户没要生成媒体，却出现了成片事件`)
+  const frames = sse.frames.map((f) => parseFrame(f.raw))
+  const tools = [...new Set(frames.filter((x) => x.ev === "tool.invoke").map((x) => x.obj?.tool))]
+  const names = frames.map((x) => x.ev)
+  // 主 agent 只有 list/focus，编辑由 editor 子代理做：主会话帧里看到 subagent_dispatch 即走了委派；文档里真有片段是硬证据（下方）。
+  if (!tools.some((t) => /timeline_v2_(create|ops|write)|subagent_dispatch/.test(String(t)))) fail(reasons, `${scene.id} 没有调用 timeline_v2 编辑工具或委派 editor（调用了：${tools.join(",") || "无"}）`)
+  if (tools.some((t) => /^timeline_(?!v2_)/.test(String(t)))) fail(reasons, `${scene.id} 走了旧 timeline_* 工具：${tools.join(",")}`)
+  if (!names.includes("timeline.updated")) fail(reasons, `${scene.id} 没有 timeline.updated 帧`)
+  if (!names.includes("workspace.focus")) fail(reasons, `${scene.id} 没有 workspace.focus 帧（没切到时间轴）`)
+  const list = await fetch(`${BASE}/timelines?session_id=${encodeURIComponent(sid)}`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+  const hit = (list?.timelines || []).find((t) => /海边/.test(t.title || t.name || ""))
+  let texts = []
+  if (!hit) fail(reasons, `${scene.id} 网关里没有名为「海边 vlog」的时间线`)
+  else {
+    const doc = await fetch(`${BASE}/timelines/get?session_id=${encodeURIComponent(sid)}&timeline_id=${encodeURIComponent(hit.id)}`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+    const d = doc
+    texts = (d?.tracks || []).flatMap((t) => t.items || []).map((i) => i.text).filter(Boolean)
+    if (!texts.some((t) => t.includes("夏日限定"))) fail(reasons, `${scene.id} 文档里没有标题「夏日限定」：${JSON.stringify(texts)}`)
+    if (!texts.some((t) => t.includes("海风吹过的下午"))) fail(reasons, `${scene.id} 文档里没有字幕「海风吹过的下午」：${JSON.stringify(texts)}`)
+  }
+  await sse.stop()
+  return { sid, tools, timeline_id: hit?.id, texts, reply_chars: turn.reply.length }
+}
+
+async function sceneTimelineUserVideo(scene, reasons) {
+  const file = process.env.TL_VIDEO || path.join(process.env.HOME || "/home/lenovo", "Desktop/Eimu-宣传片-Extend-v3-8mb.mp4")
+  const sid = await createSession(`human-e2e-${scene.id}`)
+  const sse = await attach(sid)
+  const tr = await fetch(`${BASE}/sessions/${sid}/uploads-ticket`, { method: "POST", headers: { ...AUTH, "content-type": "application/json" }, body: "{}" })
+  const ticket = (await tr.json()).ticket
+  const form = new FormData()
+  form.append("file", new Blob([fs.readFileSync(file)], { type: "video/mp4" }), "media-1793990000000-tl7k2m.mp4")
+  const up = await fetch(`${BASE}/sessions/${sid}/video-upload?t=${encodeURIComponent(ticket)}`, { method: "POST", body: form })
+  const upj = await up.json().catch(() => ({}))
+  if (!up.ok || !upj.path) { fail(reasons, `${scene.id} 上传失败 http=${up.status} ${JSON.stringify(upj).slice(0, 160)}`); await sse.stop(); return { sid } }
+  const content = `${scene.turns[0]}\n[ATTACHMENTS_BLOCK]\n[附件]\n1. ${upj.path} | ${upj.mime || "video/mp4"} | ${upj.size ?? "?"}\n[/ATTACHMENTS_BLOCK]`
+  const turn = await runTurn(sid, content, { sse, spend: false, maxCoins: 0 })
+  if (!turn.done) fail(reasons, `${scene.id} 没有 turn.done${sseNote(sse)}`)
+  // 子代理是异步的：主回合静默后 editor 还在剪。等到至少一个 subagent.done 且之后 60s 无新帧，最多 14 分钟。
+  {
+    const t0 = Date.now(); let lastLen = sse.frames.length, lastChange = Date.now()
+    while (Date.now() - t0 < 14 * 60 * 1000) {
+      await sleep(5000)
+      if (sse.frames.length !== lastLen) { lastLen = sse.frames.length; lastChange = Date.now() }
+      const done = sse.frames.some((f) => parseFrame(f.raw).ev === "subagent.done")
+      if (done && Date.now() - lastChange > 60 * 1000) break
+    }
+  }
+  const frames = sse.frames.map((f) => parseFrame(f.raw))
+  const calls = frames.filter((x) => x.ev === "tool.invoke").map((x) => ({ tool: x.obj?.tool, args: JSON.stringify(x.obj?.args ?? x.obj?.input ?? "").slice(0, 300) }))
+  const tools = [...new Set(calls.map((c) => c.tool))]
+  const names = frames.map((x) => x.ev)
+  const dispatch = calls.filter((c) => c.tool === "subagent_dispatch")
+  if (!dispatch.length) fail(reasons, `${scene.id} 没有派 subagent（调用了：${tools.join(",")}）`)
+  else {
+    const subRaw = sse.frames.map((f) => f.raw).filter((r) => /subagent/.test(r) || /subagent_dispatch/.test(r)).join("\n")
+    if (!/editor/.test(subRaw)) fail(reasons, `${scene.id} 派了 subagent 但看不到 editor：${subRaw.slice(0, 300)}`)
+  }
+  if (!names.includes("workspace.focus")) fail(reasons, `${scene.id} 没有切到时间轴（无 workspace.focus 帧）`)
+  if (!names.includes("timeline.updated")) fail(reasons, `${scene.id} 没有 timeline.updated 帧`)
+  if (tools.some((t) => /^timeline_(?!v2_)/.test(String(t)))) fail(reasons, `${scene.id} 走了旧 timeline_* 工具`)
+  let items = []
+  const list = await fetch(`${BASE}/timelines?session_id=${encodeURIComponent(sid)}`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+  const tl = (list?.timelines || [])[0]
+  if (!tl) fail(reasons, `${scene.id} 网关里没有这个会话的时间线`)
+  else {
+    // 浏览器是带 project_id 过滤来列的：agent 建的（未分类）必须也在，否则工作面永远「还没有时间线」。
+    const filtered = await fetch(`${BASE}/timelines?session_id=${encodeURIComponent(sid)}&project_id=proj_e2e_browser`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+    if (!(filtered?.timelines || []).some((t) => t.id === tl.id)) fail(reasons, `${scene.id} 按项目过滤列表看不到 agent 建的时间线（工作面会显示空白）`)
+    // 浏览器播放要走票：换票 → Range 取素材必须 206 且是视频。
+    const tk = await fetch(`${BASE}/timelines/media-ticket?session_id=${encodeURIComponent(sid)}`, { method: "POST", headers: { ...AUTH, "content-type": "application/json" }, body: JSON.stringify({ timeline_id: tl.id }) }).then((r) => r.json()).catch(() => null)
+    const doc0 = await fetch(`${BASE}/timelines/get?session_id=${encodeURIComponent(sid)}&timeline_id=${encodeURIComponent(tl.id)}`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+    const aid = Object.values(doc0?.assets || {}).find((x) => x.kind === "video")?.id
+    if (!tk?.ticket || !aid) fail(reasons, `${scene.id} 换不到媒体票或没有视频素材 id：${JSON.stringify(tk)}`)
+    else {
+      const mr = await fetch(`${BASE}/timeline-media/${tl.id}/${aid}?t=${encodeURIComponent(tk.ticket)}`, { headers: { range: "bytes=0-1023" } }).catch(() => null)
+      if (!mr || mr.status !== 206 || !/video/.test(mr.headers.get("content-type") || "")) fail(reasons, `${scene.id} 素材取不到（http=${mr?.status} type=${mr?.headers.get("content-type")}）`)
+    }
+    const doc = await fetch(`${BASE}/timelines/get?session_id=${encodeURIComponent(sid)}&timeline_id=${encodeURIComponent(tl.id)}`, { headers: AUTH }).then((r) => r.json()).catch(() => null)
+    items = (doc?.tracks || []).flatMap((t) => (t.items || []).map((i) => ({ track: t.kind, type: i.type, text: i.text, dur: i.duration, asset: i.asset_id })))
+    if (!items.some((i) => i.type === "video")) fail(reasons, `${scene.id} 时间线里没有视频片段：${JSON.stringify(items)}`)
+    const a = Object.values(doc?.assets || {}).find((x) => x.kind === "video")
+    if (!a) fail(reasons, `${scene.id} 素材表里没有视频素材`)
+    else if (!JSON.stringify(a.source).includes(String(upj.path).split("/").pop())) fail(reasons, `${scene.id} 视频素材不是用户上传的那条：${JSON.stringify(a.source)}`)
+  }
+  await sse.stop()
+  return { sid, tools, dispatch: dispatch.map((c) => c.args), timeline_id: tl?.id, items, reply: turn.reply.slice(0, 600) }
+}
+
 async function sceneText(scene, reasons) {
   const sid = await createSession(`human-e2e-${scene.id}`)
   const sse = await attach(sid)
@@ -754,7 +853,7 @@ async function sceneMvKeyframes(scene, reasons) {
     log.aborted = !!ab?.ok
     await sleep(3000)
   }
-  fs.writeFileSync(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
+  archive(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
   // delta 帧是逐 token 碎片，逐帧扫会漏掉跨帧的命中：同类 delta 先拼接再扫。
   const DELTA = new Set(["message.delta", "reasoning.delta", "subagent.delta"])
   const joined = {}
@@ -771,7 +870,7 @@ async function sceneMvKeyframes(scene, reasons) {
   await sse.stop()
   const hres = await fetch(`${BASE}/sessions/${sid}/messages`, { headers: AUTH })
   const hist = await hres.json().catch(() => ({}))
-  fs.writeFileSync(path.join(OUT, `${scene.id}.history.json`), JSON.stringify(hist))
+  archive(path.join(OUT, `${scene.id}.history.json`), JSON.stringify(hist))
   const histPairs = []
   for (const m of hist.messages || []) for (const p of m.parts || []) {
     if (p.type === "tool") histPairs.push([`hist.tool.input:${p.tool}`, p.state?.input], [`hist.tool.error:${p.tool}`, typeof p.state?.error === "string" ? p.state.error : p.state?.error?.message])
@@ -949,7 +1048,7 @@ async function sceneMvVocalSong(scene, reasons) {
     log.aborted = !!ab?.ok
     await sleep(3000)
   }
-  fs.writeFileSync(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
+  archive(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
   // delta 帧是逐 token 碎片，逐帧扫会漏掉跨帧的命中：同类 delta 先拼接再扫。
   const DELTA = new Set(["message.delta", "reasoning.delta", "subagent.delta"])
   const joined = {}
@@ -966,7 +1065,7 @@ async function sceneMvVocalSong(scene, reasons) {
   await sse.stop()
   const hres = await fetch(`${BASE}/sessions/${sid}/messages`, { headers: AUTH })
   const hist = await hres.json().catch(() => ({}))
-  fs.writeFileSync(path.join(OUT, `${scene.id}.history.json`), JSON.stringify(hist))
+  archive(path.join(OUT, `${scene.id}.history.json`), JSON.stringify(hist))
   const histPairs = []
   for (const m of hist.messages || []) for (const p of m.parts || []) {
     if (p.type === "tool") histPairs.push([`hist.tool.input:${p.tool}`, p.state?.input], [`hist.tool.error:${p.tool}`, typeof p.state?.error === "string" ? p.state.error : p.state?.error?.message])
@@ -1107,7 +1206,7 @@ async function sceneLayerRevision(scene, reasons) {
   for (const want of scene.changed_layer || []) {
     if (!new RegExp(want, "i").test(lastGen + last.reply)) fail(reasons, `${scene.id} 点名要改的层「${want}」没体现`)
   }
-  fs.writeFileSync(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
+  archive(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
   await sse.stop()
   return { sid, turns, names: turns.namesSeen, reconnects: sse.reconnects, facts: { ...facts, prompts: facts.prompts.length } }
 }
@@ -1126,7 +1225,7 @@ async function sceneViewerGate(scene, reasons) {
   if (!names2.includes("audio.done")) fail(reasons, `${scene.id} 第 2 句没有 audio.done${sseNote(sse)}；事件：${[...new Set(names2)].slice(0, 20).join(",")}`)
   if (/blender|渠道.{0,6}不可用|全部不可用/i.test(t1.reply + t2.reply)) fail(reasons, `${scene.id} 回复里出现降级话术`)
   const media = sse.frames.map((f) => parseFrame(f.raw)).filter((x) => x.ev === "image.done" || x.ev === "audio.done").map((x) => ({ ev: x.ev, obj: x.obj }))
-  fs.writeFileSync(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
+  archive(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
   const facts = await sessionFacts(sid)
   await sse.stop()
   return { sid, approved: [t1.approved, t2.approved], maxQuoted: [t1.maxQuoted, t2.maxQuoted], receipts: facts.receipts, seat: facts.seat, media, reply1: t1.reply.slice(0, 300), reply2: t2.reply.slice(0, 300) }
@@ -1142,7 +1241,7 @@ async function sceneAlbumStart(scene, reasons) {
   if ((turn.reply || "").length < 20) fail(reasons, `${scene.id} 回合没有正文（${(turn.reply || "").length} 字）`)
   const bad = sse.frames.filter((f) => /session\.error|"retry|重试中|upstream error/i.test(f.raw || "")).length
   if (bad > 0) fail(reasons, `${scene.id} SSE 里有 ${bad} 帧重试/上游错误`)
-  fs.writeFileSync(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
+  archive(path.join(OUT, `${scene.id}.sse`), sse.frames.map((f) => f.raw).join("\n\n"))
   await sse.stop()
   return { sid, reply_chars: (turn.reply || "").length, retryFrames: bad, mediaDone: turn.mediaDone, reply: (turn.reply || "").slice(0, 300) }
 }
@@ -1190,6 +1289,7 @@ print(json.dumps(out, ensure_ascii=False))
 }
 
 const runners = {
+  "library-manager-readonly-20261127": sceneAlbumStart,
   "album-jay-style": sceneAlbumStart,
   "viewer-gate-image-then-music": sceneViewerGate,
   "layer-revision-still": sceneLayerRevision,
@@ -1200,6 +1300,8 @@ const runners = {
   "image-first-try": sceneImage,
   "quote-before-generate": sceneQuote,
   "same-turn-text": sceneText,
+  "timeline-v2-edit-20261129": sceneTimelineV2,
+  "timeline-v2-user-video-20261129": sceneTimelineUserVideo,
   "generate-then-receipt": sceneGenerate,
   "native-audio-listen": sceneNativeAudio,
   "music-critic-listen": sceneMusicCriticListen,
@@ -1222,12 +1324,12 @@ const results = await Promise.all(selected.map(async (scene) => {
     reasons.push(String(e?.message || e))
   }
   const row = { id: scene.id, pass: reasons.length === 0, reasons, detail }
-  fs.writeFileSync(path.join(OUT, `${scene.id}.json`), JSON.stringify(row, null, 2))
+  archive(path.join(OUT, `${scene.id}.json`), JSON.stringify(row, null, 2))
   console.log(`${row.pass ? "PASS" : "FAIL"} ${scene.id}${reasons.length ? " " + reasons.join("；") : ""}`)
   return row
 }))
 
 const summary = { out: OUT, pass: results.every((r) => r.pass), results: results.map(({ id, pass, reasons }) => ({ id, pass, reasons })) }
-fs.writeFileSync(path.join(OUT, "summary.json"), JSON.stringify(summary, null, 2))
+archive(path.join(OUT, "summary.json"), JSON.stringify(summary, null, 2))
 console.log(summary.pass ? `PASS ${OUT}` : `FAIL ${OUT}`)
 process.exit(summary.pass ? 0 : 1)

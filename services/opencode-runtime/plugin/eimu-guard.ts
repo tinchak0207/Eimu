@@ -55,7 +55,7 @@ const PLAN_READ_ONLY_FALLBACK: ReadonlySet<string> = new Set(
     "task_list", "task_get", "subagent_status", "workflow_status", "workflow_history",
     "image_get_result", "video_result_fetch", "video_analyze", "video_measure", "video_transcribe",
     "video_evidence", "timeline_query", "canvas_get_state", "director_get_state", "quota",
-    "memory_recall", "asset_search", "asset_get", "character_card_list", "whoami",
+    "memory_recall", "asset_search", "asset_get", "asset_inspect_context", "character_card_list", "whoami",
   ].map((name) => name.toLowerCase()),
 )
 const PLAN_EXEMPT_TOOLS: ReadonlySet<string> = new Set(

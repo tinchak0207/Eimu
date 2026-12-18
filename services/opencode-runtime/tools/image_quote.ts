@@ -8,11 +8,12 @@ const ALLOWED_IMAGE_MODELS = new Set([
   "kling-2.1",
   "vidu-q2",
   "si-4.5",
+  "gemini-3.1-flash-image",
 ])
 
 export default tool({
   description:
-    "查询图片模型列表、每张图片的币值成本与当下可用性（报价用，免费不扣费）。图片模型只允许 gpt-image-2、gpt-image-2.5-flare、gpt-image-2.5-sunburst、kling-2.1、vidu-q2、si-4.5，其他图片模型不列出、不准提交。**选模硬规则：只从 available_models 里挑（已按近 24h 真实交付排序，proven_models＝近 24h 真出过图的，优先用）；availability=unavailable 的模型（无可用渠道／供应商停用／近期 0% 成功）不准提交、不准逐档试，试了只会白烧时间**。与 video_quote 同源判活（/v1/model-status）。",
+    "查询图片模型列表、每张图片的币值成本与当下可用性（报价用，免费不扣费）。图片模型只允许 gpt-image-2、gpt-image-2.5-flare、gpt-image-2.5-sunburst、kling-2.1、vidu-q2、si-4.5、gemini-3.1-flash-image（Nano Banana 2），其他图片模型不列出、不准提交。**选模硬规则：只从 available_models 里挑（已按近 24h 真实交付排序，proven_models＝近 24h 真出过图的，优先用）；availability=unavailable 的模型（无可用渠道／供应商停用／近期 0% 成功）不准提交、不准逐档试，试了只会白烧时间**。与 video_quote 同源判活（/v1/model-status）。",
   args: {
     model: tool.schema.string().optional().describe("若指定则只回这个模型的定价"),
   },

@@ -1,4 +1,6 @@
 import { useCallback, type Dispatch, type SetStateAction } from "react";
+import { dispatchLibraryClientAction, dispatchLibraryCancellation } from "@/lib/library/client-actions";
+import { publishWorkspaceEvent } from "@/lib/timeline/workspace-bus";
 import type { AgentChatState, AgentSseEvent } from "@/lib/agent/agent-chat-types";
 import { AGENT_EVENT_NAMES } from "@/lib/agent/agent-chat-types";
 import { buildEventsUrl, createDirectSendCapability, isTerminalAuthError, requestSseTicket, type DirectSendCapability } from "@/lib/agent/agent-chat-client";
@@ -149,6 +151,13 @@ export function useAgentChatConnection(P: AgentChatConnectionProps): {
       if (seq !== connectSeqRef.current) return;
       const msg = e as MessageEvent;
       const raw = typeof msg.data === "string" ? msg.data : "";
+      if (name === "tool.progress") {
+        try {
+          const payload = JSON.parse(raw);
+          if (payload.tool === "library_history" && payload.library_action && sessionIdRef.current) dispatchLibraryClientAction(sessionIdRef.current, payload.library_action, Number((e as MessageEvent).lastEventId) || undefined);
+          if (payload.tool === "library_history" && typeof payload.library_cancel?.id === "string" && sessionIdRef.current) dispatchLibraryCancellation(sessionIdRef.current, payload.library_cancel.id);
+        } catch { /* Invalid SSE frames are rejected by the normal parser below. */ }
+      }
       const evt = parseAgentSseEvent(name, raw);
       if (!evt) return;
       // v3 embed：canvas 事件 + 完成讯号（image.done/turn.done/session.closed）也
@@ -166,6 +175,19 @@ export function useAgentChatConnection(P: AgentChatConnectionProps): {
         (evt.name === "tool.invoke" && evt.data.tool === "workflow_start")
       ) {
         onCanvasEventRef.current?.(evt);
+      }
+      // 时间轴工作面：timeline.* / workspace.* 经模块级总线交给 TimelineSurface 与工作台壳（不走 reducer）。
+      if (
+        evt.name.startsWith("timeline.") ||
+        evt.name.startsWith("workspace.") ||
+        evt.name === "canvas.ops" ||
+        evt.name === "canvas.node.created" ||
+        evt.name === "canvas.node.updated" ||
+        evt.name === "canvas.node.deleted" ||
+        evt.name === "canvas.node.connected" ||
+        evt.name === "turn.done"
+      ) {
+        publishWorkspaceEvent(sessionIdRef.current, evt);
       }
       if (evt.name === "turn.done") {
         // 僵尸自愈的时间锚点：回合在此刻被宣告收尾。

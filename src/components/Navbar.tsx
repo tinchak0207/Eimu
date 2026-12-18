@@ -354,7 +354,7 @@ export default function Navbar({ className }: NavbarProps) {
             // 普通浏览器对这组属性 inert。详见 globals.css .app-region-*。
             "app-region-drag",
             isHome
-              ? "ml-[var(--ws-navbar-inset,calc(var(--ws-panel-w,420px)_+_0.75rem))] w-[calc(100%_-_var(--ws-navbar-inset,calc(var(--ws-panel-w,420px)_+_0.75rem)))]"
+              ? "ml-[var(--ws-navbar-inset,calc(var(--ws-panel-w,420px)_+_0.75rem))] w-[calc(100%_-_var(--ws-navbar-inset,calc(var(--ws-panel-w,420px)_+_0.75rem)))] md:!rounded-none md:!border-transparent md:!bg-transparent md:!shadow-none md:![backdrop-filter:none] md:![-webkit-backdrop-filter:none]"
               : "ml-0 w-full",
             "max-md:ml-0 max-md:w-full",
             // 手机 ≤639.98px 完全融入页面：无底/无框/无 blur/无阴影——底色即页面底色，

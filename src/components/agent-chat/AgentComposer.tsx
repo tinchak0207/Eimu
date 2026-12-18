@@ -10,6 +10,9 @@ import {
 } from "react";
 import { ArrowUp, Loader2, Navigation, Plus, Square, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useLibraryState } from "@/hooks/use-library";
+import { setLibraryLocalCount } from "@/lib/library/library-store";
+import { ComposerPlusMenu, LibraryRefChips } from "@/components/library/ComposerLibraryBits";
 import {
   toAgentAttachmentRef,
   uploadAgentAttachments,
@@ -138,6 +141,18 @@ function AgentComposerComponent({
   const handlePick = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
+  // 「+」：登录且资料库可用 → 三项菜单；未登录／无资料库 → 直接弹本机文件框，零残留。
+  const library = useLibraryState();
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const scriptInputRef = useRef<HTMLInputElement>(null);
+  // ownerId 由全站 useLibraryOwnerSync 从已验证登录态同步：非 null＝已登录。
+  const libraryMenuEnabled = library.available && library.ownerId !== null;
+  useEffect(() => {
+    setLibraryLocalCount(attachments.length);
+    return () => setLibraryLocalCount(0);
+  }, [attachments.length]);
+  const closePlusMenu = useCallback(() => setPlusMenuOpen(false), []);
+  const pickScript = useCallback(() => scriptInputRef.current?.click(), []);
 
   /** 就地改一条 chip，不碰其他条（每个文件的失败互不牵连）。 */
   const patchAttachment = useCallback((id: string, patch: Partial<PendingAttachment>) => {
@@ -459,6 +474,7 @@ function AgentComposerComponent({
 
   const { retryAttachment, canSend, handleSend, attachmentsRef } = useComposerSendPipeline({
     attachments,
+    libraryRefs: library.refs,
     trimmed,
     sending,
     sendingRef,
@@ -507,6 +523,7 @@ function AgentComposerComponent({
   return (
     <div
       ref={composerRef}
+      data-agent-composer=""
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -552,7 +569,20 @@ function AgentComposerComponent({
         tabIndex={-1}
       />
 
+      {/* 导入剧本：同一条上传管道，只是把选择框收窄到文稿类。 */}
+      <input
+        ref={scriptInputRef}
+        type="file"
+        multiple
+        accept=".txt,.md,.markdown,.doc,.docx,.pdf,.fountain,.rtf"
+        onChange={handleFileInput}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+
       <div className="flex min-w-0 flex-col px-1">
+        <LibraryRefChips />
         {/* 待发送附件 chip 行：成功 / 上传中 / 错误 三种状态都带移除按钮。 */}
         {attachments.length > 0 && (
           <div className="mb-1 flex flex-wrap gap-1.5">
@@ -765,8 +795,10 @@ function AgentComposerComponent({
         <div className="relative shrink-0">
           <button
             type="button"
-            onClick={handlePick}
+            onClick={libraryMenuEnabled ? () => setPlusMenuOpen((o) => !o) : handlePick}
             disabled={!canAttach}
+            aria-haspopup={libraryMenuEnabled ? "menu" : undefined}
+            aria-expanded={libraryMenuEnabled ? plusMenuOpen : undefined}
             aria-label="添加素材"
             title="添加素材（剧本 / 图片 / 影片 / 文档）"
             className={cn(
@@ -782,6 +814,9 @@ function AgentComposerComponent({
           >
             <Plus className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
           </button>
+          {libraryMenuEnabled && plusMenuOpen ? (
+            <ComposerPlusMenu onPickLocal={handlePick} onPickScript={pickScript} onClose={closePlusMenu} />
+          ) : null}
         </div>
         {/* 思考级别菜单：工具行流内、「+」右边（暴君 2026-10-03 三选一定案）。 */}
         <ThinkingLevelMenu disabled={!canAttach} />
@@ -825,6 +860,7 @@ function AgentComposerComponent({
               onClick={handleSend}
               disabled={disabled || !canSend}
               aria-label="发送"
+              data-auth-allow="send"
               title={steerActive ? "引导本轮：这条会插进当前回合，不打断它" : undefined}
               data-steer={steerActive ? "true" : undefined}
               aria-busy={sending}

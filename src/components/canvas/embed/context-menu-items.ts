@@ -31,7 +31,8 @@ export interface CanvasEmbedMenuItemsInput {
   setCreateMenu: Dispatch<SetStateAction<CreateMenuState | null>>;
   pasteClipboard: (at?: CanvasPosition) => void;
   setSelectedIds: Dispatch<SetStateAction<Set<string>>>;
-  setLibraryOpen: Dispatch<SetStateAction<boolean>>;
+  /** 打开资料库「灵感」分面（原「提示词库 / 素材」面板已并入资料库）。 */
+  openInspiration: () => void;
   setHelpOpen: Dispatch<SetStateAction<boolean>>;
   setPromptPanelNodeId: Dispatch<SetStateAction<string | null>>;
   handleRerun: (nodeId: string) => Promise<void>;
@@ -73,7 +74,7 @@ export function buildCanvasEmbedMenuItems({
   setCreateMenu,
   pasteClipboard,
   setSelectedIds,
-  setLibraryOpen,
+  openInspiration,
   setHelpOpen,
   setPromptPanelNodeId,
   handleRerun,
@@ -127,7 +128,7 @@ export function buildCanvasEmbedMenuItems({
       { id: "select-all", label: "全选", shortcut: "Ctrl+A", disabled: visibleNodes.length === 0, onSelect: () => setSelectedIds(new Set(visibleNodes.map((n) => n.id))) },
       ...(sel.size >= 2 ? ([{ id: "align", label: "对齐与排列", children: alignChildren }] as CanvasMenuItem[]) : []),
       "separator" as const,
-      { id: "library", label: "提示词库 / 素材", onSelect: () => setLibraryOpen(true) },
+      { id: "library", label: "灵感（提示词 / 风格 / 镜头 / 模型）", onSelect: () => openInspiration() },
       { id: "fit", label: "适应视图", onSelect: () => {
         const size = viewportSizeRef.current;
         if (size.width > 0) state.fitView(size.width, size.height);

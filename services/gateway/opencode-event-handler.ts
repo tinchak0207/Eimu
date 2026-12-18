@@ -112,7 +112,7 @@ export function markSystemWakeMessage(state: SessionState, messageID: unknown, t
   // 只有完成/失败才向用户报一行状态。进度和回报队列不播报，避免 idle 回来看见系统事实。
   if (typeof text === "string" && terminalSubagentWakeIndex(text) >= 0) {
     emitToSession(state, "turn.status", {
-      text: "子代理已完成，系统自动唤醒主代理汇总中…",
+      text: "有一步做完了，我接着往下弄。",
     })
   }
   return true

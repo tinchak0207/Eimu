@@ -54,6 +54,11 @@ export const AGENT_EVENT_NAMES = [
   "canvas.derive.started",
   "canvas.budget.updated",
   "canvas.ops",
+  // 时间轴工作面（2026-11-29，PRD《时间轴剪辑流水线》§7.3）：由 workspace-bus 消费，reducer 只推 lastEventId。
+  "timeline.updated",
+  "workspace.focus",
+  "timeline.look.request",
+  "timeline.task.request",
   "subagent.started",
   "subagent.delta",
   "subagent.done",
@@ -426,6 +431,28 @@ export interface AgentCanvasDeriveStarted {
   interpretation?: string;
 }
 
+/** timeline.updated：每次落盘一帧；ops 仅在 ≤40 条时附带（驱动逐条动画），否则前端整体交叉淡化。 */
+export interface AgentTimelineUpdated {
+  timeline_id: string;
+  version: number;
+  actor: "agent" | "human" | "system";
+  diff_summary: string;
+  created?: boolean;
+  project_id?: string;
+  ops?: Array<Record<string, unknown>>;
+}
+/** workspace.focus：agent 明确切换工作面（受不打断保护约束，见 workspace-focus.ts）。 */
+export interface AgentWorkspaceFocus {
+  surface: "canvas" | "timeline";
+  timeline_id?: string;
+}
+/** timeline.look.request / timeline.task.request：请求浏览器本机执行（渲染联系表、分析、导出）。 */
+export interface AgentTimelineTaskRequest {
+  request_id: string;
+  kind: string;
+  args: Record<string, unknown>;
+}
+
 export interface AgentCanvasBudgetUpdated {
   unit_id?: string;
   used_coins: number;
@@ -519,6 +546,10 @@ export type AgentSseEvent = WithEventId &
     | { name: "canvas.derive.started"; data: AgentCanvasDeriveStarted }
     | { name: "canvas.budget.updated"; data: AgentCanvasBudgetUpdated }
     | { name: "canvas.ops"; data: CanvasAgentOpsEvent }
+    | { name: "timeline.updated"; data: AgentTimelineUpdated }
+    | { name: "workspace.focus"; data: AgentWorkspaceFocus }
+    | { name: "timeline.look.request"; data: AgentTimelineTaskRequest }
+    | { name: "timeline.task.request"; data: AgentTimelineTaskRequest }
     | { name: "subagent.started"; data: AgentSubagentStarted }
     | { name: "subagent.delta"; data: AgentSubagentDelta }
     | { name: "subagent.done"; data: AgentSubagentDone }

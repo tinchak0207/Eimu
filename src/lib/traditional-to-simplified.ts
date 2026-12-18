@@ -156,10 +156,89 @@ const TRADITIONAL_TO_SIMPLIFIED: Record<string, string> = {
   "\u6599": "\u6599", // liao (same)
   "\u7b46": "\u7b14", // bi
   "\u9304": "\u5f55", // lu
+  "\u7522": "\u4ea7", // chan
+  "\u6b77": "\u5386", // li
+  "\u8a71": "\u8bdd", // hua
+  "\u5275": "\u521b", // chuang
+  "\u5287": "\u5267", // ju
+  "\u9805": "\u9879", // xiang
+  "\u95dc": "\u5173", // guan
+  "\u9589": "\u95ed", // bi
+  "\u984c": "\u9898", // ti
+  "\u522a": "\u5220", // shan
+  "\u63db": "\u6362", // huan
+  "\u9023": "\u8fde", // lian
+  "\u7121": "\u65e0", // wu
+  "\u6e2c": "\u6d4b", // ce
+  "\u8a66": "\u8bd5", // shi
+  "\u932f": "\u9519", // cuo
+  "\u6557": "\u8d25", // bai
+  "\u7e7c": "\u7ee7", // ji
+  "\u5099": "\u5907", // bei
+  "\u93e1": "\u955c", // jing
+  "\u8cea": "\u8d28", // zhi
+  "\u55ae": "\u5355", // dan
+  "\u7d1a": "\u7ea7", // ji
+  "\u5be6": "\u5b9e", // shi
+  "\u7bc0": "\u8282", // jie
+  "\u5831": "\u62a5", // bao
+  "\u8b93": "\u8ba9", // rang
+  "\u7d66": "\u7ed9", // gei
+  "\u5f9e": "\u4ece", // cong
+  "\u9084": "\u8fd8", // hai
+  "\u4f86": "\u6765", // lai
+  "\u8a72": "\u8be5", // gai
+  "\u554f": "\u95ee", // wen
+  "\u8986": "\u590d", // fu
+  "\u8907": "\u590d", // fu
+  "\u88fd": "\u5236", // zhi
+  "\u986f": "\u663e", // xian
+  "\u8f38": "\u8f93", // shu
+  "\u66ab": "\u6682", // zan
+  "\u820a": "\u65e7", // jiu
+  "\u9396": "\u9501", // suo
+  "\u7d0d": "\u7eb3", // na
+  "\u593e": "\u5939", // jia
+  "\u5713": "\u5706", // yuan
+  "\u908a": "\u8fb9", // bian
+  "\u98a8": "\u98ce", // feng
+  "\u6a02": "\u4e50", // le
+  "\u8072": "\u58f0", // sheng
+  "\u9577": "\u957f", // chang
+  "\u5bec": "\u5bbd", // kuan
+  "\u865b": "\u865a", // xu
+  "\u64ec": "\u62df", // ni
+  "\u7c21": "\u7b80", // jian
+  "\u58d3": "\u538b", // ya
+  "\u7e2e": "\u7f29", // suo
+  "\u64f4": "\u6269", // kuo
+  "\u8cb7": "\u4e70", // mai
+  "\u8ce3": "\u5356", // mai
+  "\u8cfc": "\u8d2d", // gou
+  "\u8a02": "\u8ba2", // ding
+  "\u50f9": "\u4ef7", // jia
+  "\u6ffe": "\u6ee4", // lu
+  "\u865f": "\u53f7", // hao
+  "\u806f": "\u8054", // lian
+  "\u689d": "\u6761", // tiao
+  "\u8cbc": "\u8d34", // tie
+  "\u9375": "\u952e", // jian
+  "\u76e4": "\u76d8", // pan
+  "\u8f2f": "\u8f91", // ji
   "\u8a18": "\u8bb0", // ji
   "\u8f09": "\u8f7d", // zai
   "\u96c6": "\u96c6", // ji (same)
   "\u8acb": "\u8bf7", // qing
+  "\u8cfd": "\u8d5b", // sai
+  "\u8a0e": "\u8ba8", // tao
+  "\u8ad6": "\u8bba", // lun
+  "\u7d93": "\u7ecf", // jing
+  "\u6a23": "\u6837", // yang
+  "\u7c3d": "\u7b7e", // qian (簽)
+  "\u7c64": "\u7b7e", // qian (籤)
+  "\u611b": "\u7231", // ai
+  "\u5c08": "\u4e13", // zhuan
+  "\u696d": "\u4e1a", // ye
 };
 
 /** Convert a Traditional Chinese fragment to Simplified. Unknown characters stay as-is. */

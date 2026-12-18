@@ -1,6 +1,6 @@
 ---
-name: Emu — Design System
-description: Liquid Glass (Apple iOS 26) design language for the Emu AI image/video studio
+name: Eimu — Design System
+description: Liquid Glass (Apple iOS 26) design language for Eimu (Cursor of video · Vibe Directing)
 colors:
   background: "hsl(210 23% 97%)"
   foreground: "hsl(222 18% 22%)"
@@ -94,11 +94,11 @@ components:
     rounded: "{rounded.ios-2xl}"
 ---
 
-# Design System: Emu — Liquid Glass
+# Design System: Eimu — Liquid Glass
 
 ## 1. Overview
 
-Emu（AI 图片/影片生成 SaaS，mobile-first）的视觉语言 = **Apple iOS 26 Liquid Glass**（WWDC25 Session 219）。所有新组件使用 Liquid Glass 材料系统与 `lg-*` class 体系；旧 paper-card / zen-dock / ink-wash 只作 legacy 别名，**不得**用于新组件、不得新增别名。
+Eimu（Cursor of video · Vibe Directing — 不用学提示词设计和分镜，现在你也是导演；全自动多阶段影像创作工作台，mobile-first）的视觉语言 = **Apple iOS 26 Liquid Glass**（WWDC25 Session 219）。所有新组件使用 Liquid Glass 材料系统与 `lg-*` class 体系；旧 paper-card / zen-dock / ink-wash 只作 legacy 别名，**不得**用于新组件、不得新增别名。
 
 ## 2. The Kit: One Vocabulary For Every Page
 

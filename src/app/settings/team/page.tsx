@@ -11,7 +11,7 @@ export const metadata = {
   openGraph: {
     title: PAGE_TITLE,
     description: PAGE_DESCRIPTION,
-    url: "https://eimu.dev/settings/team",
+    url: "https://www.eimu.dev/settings/team",
   },
 };
 

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getSiteUrlFromEnv } from "@/lib/site-url";
-import { ListChecks, Plug, TerminalSquare } from "lucide-react";
+import { Layers, ListChecks, Package, Plug, TerminalSquare } from "lucide-react";
 import { CodeBlock, InlineCode, KeyCard, SectionTitle } from "../DocsShell";
 
 const SITE_URL = getSiteUrlFromEnv();
@@ -16,6 +16,55 @@ export const metadata: Metadata = {
 };
 
 // ---- 把助理带走（MCP 接入干货，工具描述逐字取自原 MCP 接入页）----
+
+const DIRECTOR_TOOLS: Array<{ name: string; description: string }> = [
+  {
+    name: "eimu_direct",
+    description: "一句话交给导演下单或报价（mode=quote 只报价不扣费；正式执行需带 budget_cap 或 confirm=true）。",
+  },
+  {
+    name: "eimu_job",
+    description: "对导演 job_id 做轮询、控制、确认、审阅、追问或取消，终态返回成片与全部结构化产物。",
+  },
+  {
+    name: "list_agent_sessions",
+    description: "列出当前账号的助理 / 导演会话标题、时间与状态。",
+  },
+  {
+    name: "get_agent_session",
+    description: "读取指定会话的对话记录与产物（支持 summary / transcript / raw 视图）。",
+  },
+  {
+    name: "abort_agent_session",
+    description: "中止仍在运行的助理会话，已生成的成品会保留。",
+  },
+];
+
+const EXPERT_CATEGORIES: Array<{ title: string; tools: string }> = [
+  {
+    title: "底层生成与查询",
+    tools:
+      "generate_image / edit_image / generate_video / tts / upscale，以及 get_quota / list_models / get_result。",
+  },
+  {
+    title: "画布 DSL 读写与回滚",
+    tools:
+      "list_canvas_projects / canvas_get_state / workflow_read / workflow_history / workflow_write / workflow_rollback。",
+  },
+  {
+    title: "技能检索",
+    tools: "list_skills / get_skill（只读检索公开技能与配方的输入、交付与可用工具）。",
+  },
+  {
+    title: "记忆与设定（含会话调度）",
+    tools:
+      "get_agent_settings / save_agent_settings（同步思考级别与野兽模式，免费），以及 get_agent_generation_task / run_agent。",
+  },
+  {
+    title: "媒体质检契约",
+    tools: "check_delivery_contract / evaluate_media_quality（确定性校验交付字段与音视频物理规格）。",
+  },
+];
 
 const MCP_TOOLS: Array<{ name: string; description: string }> = [
   {
@@ -83,16 +132,20 @@ export default function DocsMcpPage() {
           助理不只会在这站网页里干活，也能装进你已有的 AI 工具——通过 MCP（Model Context Protocol），Claude、Codex、Cursor 里的
           agent 把一句话交给 Eimu 导演，拿回成片与中间产物。产品是 Vibe Directing／Cursor of video：不用学提示词设计和分镜，现在你也是导演。
         </p>
+
         {/* ---- 远端接入：一等公民，今天就能用 ---- */}
         <div className="mt-4">
           <KeyCard icon={Plug} title="远程接入（推荐，今天就能用）">
             <p>
               不用克隆仓库、不用构建：直接连 eimu.dev 的远端 MCP 端点{" "}
-              <InlineCode>POST {REMOTE_MCP_ENDPOINT}</InlineCode>（这是主路径），认证走{" "}
-              <InlineCode>Authorization: Bearer sk-biz-…</InlineCode>。默认{" "}
-              <InlineCode>tools/list</InlineCode> 只露导演工具；原子工具用{" "}
-              <InlineCode>?toolset=expert</InlineCode>。Codex、Claude Code、Cursor、OpenClaw 与任意 MCP
-              客户端逐份可复制的配置都在{" "}
+              <InlineCode>POST https://eimu.dev/api/mcp</InlineCode>（这是主路径），认证走{" "}
+              <InlineCode>Authorization: Bearer sk-biz-…</InlineCode>。默认只暴露{" "}
+              <strong className="font-semibold text-[rgba(0,0,0,0.72)]">5 个导演工具</strong>
+              ，避免外部模型盲调原子工具产生幻觉；需要底层工具时，在 URL 加{" "}
+              <InlineCode>?toolset=expert</InlineCode> 或发送请求头{" "}
+              <InlineCode>X-Eimu-Toolset: expert</InlineCode> 即可解锁全部{" "}
+              <strong className="font-semibold text-[rgba(0,0,0,0.72)]">27 个专家工具</strong>
+              。Codex、Claude Code、Cursor、OpenClaw 与任意 MCP 客户端逐份可复制的配置都在{" "}
               <a href="/mcp" className="font-semibold text-ios-blue lg-transition hover:underline">
                 /mcp 接入页
               </a>
@@ -132,6 +185,63 @@ export default function DocsMcpPage() {
           </KeyCard>
         </div>
 
+        {/* ---- 工具分层与插件包 ---- */}
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <KeyCard icon={Layers} title="默认 5 个导演工具（推荐主路径）">
+            <p className="mb-3">
+              连接 <InlineCode>POST https://eimu.dev/api/mcp</InlineCode> 后默认只列出这 5 个导演工具：
+            </p>
+            <ul className="space-y-2.5">
+              {DIRECTOR_TOOLS.map((tool) => (
+                <li key={tool.name} className="rounded-ios-2xl bg-[rgba(0,0,0,0.04)] px-4 py-3">
+                  <code className="font-mono text-ios-footnote font-semibold text-ios-blue">{tool.name}</code>
+                  <p className="mt-1 text-ios-footnote leading-relaxed text-[rgba(0,0,0,0.58)]">{tool.description}</p>
+                </li>
+              ))}
+            </ul>
+          </KeyCard>
+
+          <div className="flex flex-col gap-4">
+            <KeyCard icon={ListChecks} title="专家模式：27 个工具五大类">
+              <p className="mb-3">
+                加上 <InlineCode>?toolset=expert</InlineCode> 或请求头{" "}
+                <InlineCode>X-Eimu-Toolset: expert</InlineCode> 可解锁全部 27 个专家工具（含以下五大类及媒体质检资源/模板）：
+              </p>
+              <ul className="space-y-2.5">
+                {EXPERT_CATEGORIES.map((cat) => (
+                  <li key={cat.title} className="rounded-ios-2xl bg-[rgba(0,0,0,0.04)] px-4 py-3">
+                    <p className="text-ios-footnote font-semibold text-[rgba(0,0,0,0.78)]">{cat.title}</p>
+                    <p className="mt-1 font-mono text-ios-caption1 leading-relaxed text-[rgba(0,0,0,0.58)]">
+                      {cat.tools}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </KeyCard>
+
+            <KeyCard icon={Package} title="Codex 插件包与随包技能">
+              <p>
+                可直接从{" "}
+                <a href="/mcp" className="font-semibold text-ios-blue lg-transition hover:underline">
+                  /mcp 页
+                </a>
+                {" "}或下载{" "}
+                <a
+                  href="/plugin/eimu-plugin.tar.gz"
+                  className="font-semibold text-ios-blue lg-transition hover:underline"
+                >
+                  /plugin/eimu-plugin.tar.gz
+                </a>
+                {" "}获取完整插件包，随包附带{" "}
+                <strong className="font-semibold text-[rgba(0,0,0,0.72)]">
+                  影片制作（film-production）、角色一致性（character-consistency）、运镜（camera-motion）
+                </strong>
+                {" "}3 个技能，指导外部 agent 走导演链路直出成片。
+              </p>
+            </KeyCard>
+          </div>
+        </div>
+
         {/* ---- 本机自架：保留但诚实降级 ---- */}
         <h3 className="mt-6 text-ios-callout font-semibold text-[rgba(0,0,0,0.85)]">
           进阶：本机自架 MCP server（公开源码）
@@ -163,7 +273,7 @@ export default function DocsMcpPage() {
           </KeyCard>
           <KeyCard icon={ListChecks} title="本机 server 提供的 4 个工具">
             <p className="mb-3">
-              远端 MCP 默认导演面约 5 个工具，专家面（toolset=expert）展开原子工具，清单见{" "}
+              远端 MCP 默认 5 个导演工具，专家面（<InlineCode>?toolset=expert</InlineCode>）展开全部 27 个专家工具，清单见{" "}
               <a href="/mcp" className="font-semibold text-ios-blue lg-transition hover:underline">
                 /mcp 接入页
               </a>

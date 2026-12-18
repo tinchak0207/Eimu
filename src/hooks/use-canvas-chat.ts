@@ -203,6 +203,7 @@ export function useCanvasChat(
   const backgroundRef = useRef(backgroundMode);
   backgroundRef.current = backgroundMode;
   const prevSessionIdRef = useRef<string | null | undefined>(null);
+  const firstSessionAwaitingCanvasRef = useRef<string | null>(null);
   const titleRef = useRef(projectTitle);
   titleRef.current = projectTitle;
   const budgetRef = useRef(budget);
@@ -318,9 +319,11 @@ export function useCanvasChat(
    * 见 canvas-chat-types 的 `UseCanvasChatReturn`）——本函数不进对外接口。
    */
   const loadSavedCanvas = useCallback(async (id: string): Promise<CanvasClientResult<CanvasProject>> => {
+    const expectedSession = sessionIdRef.current;
     // 只拉这一张（效能审计 P0-B）：原本为了打开一张画布把全部专案整包下载。
     const res = await fetchCanvasProject(id);
     if (!mountedRef.current) return res;
+    if (sessionIdRef.current !== expectedSession) return { ok: false, reason: "server", message: "会话已切换，保留新会话画布" };
     const target = res.ok ? res.data : undefined;
     if (!target) return res;
     // 指向旧专案身份：之后的存档覆写它，而不是另存一份新画布。
@@ -727,8 +730,9 @@ export function useCanvasChat(
   const switchCanvasTo = useCallback(
     async (id: string): Promise<CanvasClientResult<CanvasProject> | null> => {
       if (!id || id === projectIdRef.current) return null;
+      const expectedSession = sessionIdRef.current;
       await flushSave();
-      if (!mountedRef.current) return null;
+      if (!mountedRef.current || sessionIdRef.current !== expectedSession) return null;
       return loadSavedCanvas(id); // 成功载入时内部把 projectIdRef / activeCanvasId 指向 id
     },
     [flushSave, loadSavedCanvas],
@@ -755,12 +759,12 @@ export function useCanvasChat(
         // 先确保主画布在 savedProjects 里（清单口径正确），必要时刷新摘要。
         if (!savedProjectsRef.current.some((p) => p.id === primary)) {
           await refreshSavedProjects();
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || sessionIdRef.current !== sid) return false;
         }
         const openRes = await switchCanvasTo(primary);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || sessionIdRef.current !== sid) return false;
         // 载入成功（含「已在该画布」的空动作）：projectIdRef 已被指向 primary，收工。
-        if (projectIdRef.current === primary) return;
+        if (projectIdRef.current === primary) return true;
         // P2-E 收窄：**只有服务器明确说这张不存在**（fetch 回 reason=not_found，
         // 即 HTTP 404 ＋ code=not_found）才采用该 id、从空态开始——修「空画布在切走
         // 切回时堆积」（P2-D），同时不再 mint 第二张。
@@ -771,11 +775,12 @@ export function useCanvasChat(
         // 该 id 是否落盘不影响归属：归属真源在项目档 chats[].primaryCanvasId，保持原值。
         if (openRes?.reason === "not_found") {
           adoptEmptyCanvas(primary);
+          return true;
         } else if (openRes) {
           // 失败只记一次（不重试、不弹卡：画布存档本就有 offline/error 降级语义）。
           console.warn(`[canvas] 主画布 ${primary} 载入失败（${openRes.reason ?? "unknown"}），保持当前画布`);
         }
-        return;
+        return false;
       }
       // 有项目但无主画布：mint 新画布 + 挂到会话（attachCanvasAction 会补 primary）。
       newCanvasSession();
@@ -813,6 +818,9 @@ export function useCanvasChat(
     ensureCanvasAttached(pair.sid, pair.canvasId);
   }, [activeCanvasId, sessionId, projectContext, ensureCanvasAttached]);
 
+  // Context is recreated by the host on every render. Observe the authoritative
+  // primary value so index hydration retries restoration without a state-update loop.
+  const primaryCanvasForSession = sessionId ? readChatCanvases(sessionId)?.primaryCanvasId ?? null : null;
   // 监听 sessionId 变化（P2-A：换聊天 → 打开该聊天的画布，不再无条件新建）。
   useEffect(() => {
     if (!sessionId) {
@@ -822,18 +830,35 @@ export function useCanvasChat(
       // （08-29 空快照/09-01 画布全空血泪路径）。null 本身不清场：此时画布
       // 上可能是用户正打算随首条消息带进新会话的内容。
       prevSessionIdRef.current = null;
+      firstSessionAwaitingCanvasRef.current = null;
       setChatCanvases(null);
       return;
     }
-    if (sessionId === prevSessionIdRef.current) return;
+    if (sessionId === prevSessionIdRef.current) {
+      if (firstSessionAwaitingCanvasRef.current !== sessionId) return;
+      const primary = readChatCanvases(sessionId)?.primaryCanvasId;
+      if (!primary) return;
+      if (primary === projectIdRef.current) firstSessionAwaitingCanvasRef.current = null;
+      else void openChatCanvasForSession(sessionId).then((restored) => {
+        if (restored && prevSessionIdRef.current === sessionId) firstSessionAwaitingCanvasRef.current = null;
+      });
+      return;
+    }
     const isFirst = prevSessionIdRef.current == null;
     prevSessionIdRef.current = sessionId;
     // 首次拿到 session：画布本来就是空的（已不再自动还原），不必重置，
     // 否则会白白丢掉 mount 时 mint 的 projectId。空态铺好内容后首发建号
     // 落地也算「首次」——那份内容是用户带来接新会话的，同样不清。
-    if (isFirst) return;
-    void openChatCanvasForSession(sessionId);
-  }, [sessionId, openChatCanvasForSession]);
+    if (isFirst && !readChatCanvases(sessionId)?.primaryCanvasId) {
+      // New chats preserve the visible template. Restored chats wait for the authoritative project index.
+      firstSessionAwaitingCanvasRef.current = sessionId;
+      return;
+    }
+    firstSessionAwaitingCanvasRef.current = sessionId;
+    void openChatCanvasForSession(sessionId).then((restored) => {
+      if (restored && prevSessionIdRef.current === sessionId) firstSessionAwaitingCanvasRef.current = null;
+    });
+  }, [sessionId, openChatCanvasForSession, readChatCanvases, primaryCanvasForSession]);
 
   /**
    * 对外：切到当前聊天内已有的某张画布（UI 下拉用）。切前先 flush（见 switchCanvasTo）。

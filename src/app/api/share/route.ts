@@ -20,7 +20,7 @@ import {
   shareableResult,
   type ShareSnapshot,
 } from "@/lib/media/share-remix";
-import { createShare, listSharesForUser, revokeShare, setShareHidden } from "@/lib/media/share-store";
+import { createShare, listSharesForUser, revokeShare, setShareHidden, SharePromptUnavailableError } from "@/lib/media/share-store";
 
 export const runtime = "nodejs";
 export const preferredRegion = "sfo1";
@@ -153,7 +153,13 @@ export async function PATCH(req: NextRequest) {
   const shareId = typeof body.shareId === "string" ? body.shareId : "";
   if (!isShareId(shareId)) return fail(400, "分享 id 不合法。");
 
-  const record = await setShareHidden(auth.user.id, shareId, body.hidePrompt === true);
+  let record;
+  try {
+    record = await setShareHidden(auth.user.id, shareId, body.hidePrompt === true);
+  } catch (error) {
+    if (error instanceof SharePromptUnavailableError) return fail(409, error.message);
+    throw error;
+  }
   if (!record) return fail(404, "找不到这条分享。");
 
   const siteUrl = await getSiteUrl();

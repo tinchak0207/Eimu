@@ -91,11 +91,13 @@ function renderResult(body: any, id: string, correctedFrom?: string) {
   }
 
   // queued / running / pending / processing
-  return fail(
-    "result_not_ready",
-    "任务仍在生成中，harness 会自动续接，请勿重复查询；可先处理清单里其他已就绪的任务。",
-    { title: "尚未就绪" },
-  )
+  return ok({
+    title: "生成中",
+    pending: true,
+    task_id: id,
+    status: status ?? "running",
+    note: "任务仍在生成中，完成后会自动出现在聊天里。不是失败；请勿重复查询。",
+  })
 }
 
 export default tool({

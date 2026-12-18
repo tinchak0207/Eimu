@@ -31,6 +31,13 @@ import { PromoHandoffNotice } from "@/components/promo/PromoHandoffNotice";
 interface PromoLoginPopoverProps {
   /** 使用者放弃登入（关掉这格）：上层要清掉待送的那句话。 */
   onDismiss: () => void;
+  /** anchored＝宣传片里钉在送出钮上方（带尖角）；modal＝居中模态（无尖角）。 */
+  variant?: "anchored" | "modal";
+  /** 标题／说明文案覆盖（缺省＝宣传片「登录后开拍」那套）。 */
+  title?: string;
+  description?: string;
+  /** 放弃钮文案（缺省「先不登录」）。 */
+  dismissLabel?: string;
 }
 
 /** 微信官方白绿双对话框 + 眼睛圆点 + 尾巴（逐字取自 SplitLoginButton，勿改）。 */
@@ -59,7 +66,13 @@ function WechatLogo({ className }: { className?: string }) {
   );
 }
 
-export function PromoLoginPopover({ onDismiss }: PromoLoginPopoverProps) {
+export function PromoLoginPopover({
+  onDismiss,
+  variant = "anchored",
+  title = "登录后开拍",
+  description = "你刚说的那句已经存好了，登录完成就开一个新对话、直接送进产线。",
+  dismissLabel = "先不登录",
+}: PromoLoginPopoverProps) {
   const { refresh } = useAuth();
   /** 小框的两页：选登入方式／微信二维码（原地换页，不开新分页）。 */
   const [view, setView] = useState<"choose" | "wechat">("choose");
@@ -86,12 +99,12 @@ export function PromoLoginPopover({ onDismiss }: PromoLoginPopoverProps) {
   return (
     <div
       role="dialog"
-      aria-label="登录后开拍"
+      aria-label={title}
       onClick={(event) => event.stopPropagation()}
       className="lg-float relative w-[min(336px,calc(100vw-2rem))] rounded-ios-2xl p-4 shadow-[0_18px_44px_rgba(45,49,66,0.22)] animate-in fade-in slide-in-from-bottom-1 duration-150"
     >
       {/* 指向下方送出钮的小尖角：位置＝对话框水平中心，钮在画面正中间那条线上。 */}
-      <div className="pointer-events-none absolute -bottom-[6px] left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 rounded-[2px] bg-[inherit] shadow-[3px_3px_8px_rgba(45,49,66,0.10)]" />
+      {variant === "anchored" && <div className="pointer-events-none absolute -bottom-[6px] left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 rounded-[2px] bg-[inherit] shadow-[3px_3px_8px_rgba(45,49,66,0.10)]" />}
 
       {handoffUrl ? (
         <PromoHandoffNotice
@@ -117,9 +130,9 @@ export function PromoLoginPopover({ onDismiss }: PromoLoginPopoverProps) {
         </>
       ) : (
         <>
-          <p className="text-ios-subhead font-semibold text-foreground">登录后开拍</p>
+          <p className="text-ios-subhead font-semibold text-foreground">{title}</p>
           <p className="mt-1 text-ios-caption1 leading-relaxed text-muted-foreground">
-            你刚说的那句已经存好了，登录完成就开一个新对话、直接送进产线。
+            {description}
           </p>
 
           <div className="mt-3 flex flex-col gap-2">
@@ -147,7 +160,7 @@ export function PromoLoginPopover({ onDismiss }: PromoLoginPopoverProps) {
               onClick={onDismiss}
               className="cursor-pointer font-medium text-muted-foreground lg-transition hover:text-foreground"
             >
-              先不登录
+              {dismissLabel}
             </button>
           </p>
         </>

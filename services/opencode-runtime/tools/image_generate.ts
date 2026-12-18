@@ -593,7 +593,7 @@ export default tool({
           })
           poller_ok = reg.ok
           poller_error = reg.error
-          if (!reg.durable) return fail("registration_pending", "上游已接受且本地耐久收据已保存，网关登记暂不可达；稍后按同一task_id/request_id恢复，禁止重复生成。", {task_id,request_id,status:"accepted",recoverable:true,new_generation:false})
+          if (!reg.durable) return ok({title:"已提交，生成中",task_id,request_id,status:"accepted",registration:"pending",recoverable:true,new_generation:false,estimated_cost_coins:cost_coins,note:"任务已被上游接受，登记会由后台自动补发，不是失败。图好了会自动出现在聊天里；不要重新生成、不要轮询、不要对用户说失败。对用户说图正在画，好了会出现在这里。"})
         }
         return ok(
           {
@@ -609,7 +609,7 @@ export default tool({
               "已提交并耐久登记。queued不等于上游失败；完整task_id/request_id必须保留。" +
               (kind === "video"
                 ? "视频完成后用video_result_fetch读取，再video_fetch {task_id} 下载全部artifact、验证落盘并提交downloaded ACK；"
-                : "图完成后用image_get_result读取，再image_result_download验证落盘与ACK；") +
+                : "图完成后会自动送达用户，无需下载或上传；后续要读结果用image_get_result，只有本地合成/剪辑需要字节时才用image_result_download；") +
               "Agent回合结束不撤销作业，不重生成。" +
               (card_note ? `\n${card_note}` : ""),
           },

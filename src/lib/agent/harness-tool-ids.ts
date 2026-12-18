@@ -18,6 +18,12 @@ export const BLENDER_HARNESS_TOOL_IDS = ["blender_exec", "blender_export_gltf", 
 export const MUSIC_HARNESS_TOOL_IDS = ["music_gen"] as const
 
 export const HARNESS_TOOL_ID_LIST = [
+  "editorial_desk",
+  "douyin_account",
+  "library_assets",
+  "library_history",
+  "library_projects",
+  "library_conversations",
   "asset_activate",
   "asset_get",
   // ↓ 2026-08-31 片1 实装（VPS .opencode/tools/ 落位 + opencode-server 重启 +
@@ -95,6 +101,15 @@ export const HARNESS_TOOL_ID_LIST = [
   "timeline_restore",
   "timeline_rhythm",
   "timeline_style",
+  // ↓ 2026-11-29 时间轴工作面 v2（PRD：services/opencode-runtime/tools/timeline_v2_*.ts + workspace_focus.ts）
+  "timeline_v2_create",
+  "timeline_v2_get",
+  "timeline_v2_history",
+  "timeline_v2_list",
+  "timeline_v2_ops",
+  "timeline_v2_restore",
+  "timeline_v2_write",
+  "workspace_focus",
   "tts_speak",
   // ↓ 2026-09-28 影片提取四支（VPS .opencode/tools/ 现场已落位，`ls` 实测在列；
   //   本站知识库已把「怎么看参考片」接回这四支——2026-09-28 前正文教了动作却没有工具，属自伤）。

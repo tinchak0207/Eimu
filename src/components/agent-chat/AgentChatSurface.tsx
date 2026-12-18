@@ -18,7 +18,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot,
-  Boxes,
   Loader2,
   Ghost,
   LogIn,
@@ -34,8 +33,9 @@ import { useAuth } from "@/hooks/use-auth";
 import { consumeAgentDraft } from "@/lib/canvas/review-client";
 import { setCurrentAgentSession } from "@/lib/agent/agent-current-session";
 import { AgentChatPanel } from "@/components/agent-chat/AgentChatPanel";
-import { AgentSessionList } from "@/components/agent-chat/AgentSessionList";
-import { AgentLibraryTabs, type LibraryTab } from "@/components/agent-chat/AgentLibraryTabs";
+import { LibraryLauncher } from "@/components/library/LibraryLauncher";
+import { addLibraryRef, registerLibraryBridge, showLibraryToast } from "@/lib/library/library-store";
+import { hasAssetDrag, readDraggedAsset } from "@/lib/library/asset-drag";
 import { AgentSettingsPopover } from "@/components/agent-chat/AgentSettingsPopover";
 import { useIsNarrow } from "@/hooks/use-is-narrow";
 import { PwaHandoffPanel } from "@/components/PwaHandoffPanel";
@@ -52,6 +52,7 @@ import {
 } from "./AgentChatSurface.helpers";
 import type { AgentChatSurfaceProps } from "./AgentChatSurface.types";
 import { useAgentSurfaceSessionActions } from "./AgentChatSurface.session-actions";
+import { announceLibraryReady, captureLibraryReadiness, LIBRARY_ACTION_EVENT } from "@/lib/library/client-actions";
 import { setTemporaryArmed, useTemporaryChat } from "@/lib/agent/agent-chat-client/temporary-chat";
 
 export type { AgentChatSurfaceProps } from "./AgentChatSurface.types";
@@ -137,6 +138,15 @@ export function AgentChatSurface({
     ensureSession,
     dispatchNotice,
   } = chat;
+  useEffect(() => { if (sessionId) announceLibraryReady("open_conversation", { ...captureLibraryReadiness("open_conversation", { sessionId }), sessionId }); }, [sessionId]);
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const value = (event as CustomEvent).detail;
+      if (value.action === "open_conversation" && value.params.sessionId === sessionId) { const token = captureLibraryReadiness("open_conversation", { sessionId }); requestAnimationFrame(() => announceLibraryReady("open_conversation", { ...token, sessionId })); }
+    };
+    window.addEventListener(LIBRARY_ACTION_EVENT, listener);
+    return () => window.removeEventListener(LIBRARY_ACTION_EVENT, listener);
+  }, [sessionId]);
   // 活跃会话唯读镜像（src/lib/agent/agent-current-session.ts）：真源是本 hook 的 sessionId，
   // 这里只把它同步给另一棵元件树（MobileSidebar 的当前高亮）读取；不碰既有
   // localStorage 存档（存档会被还原／开新路径 consume 掉，见 use-agent-chat）。
@@ -206,22 +216,19 @@ export function AgentChatSurface({
     void startLoginThenRetry(retry);
   }, [retry]);
 
-  // 资料库三段切换：对话 / 资产在面板间换，作品是独立页（作品|生成记录），直接进。
-  const pickLibraryTab = (tab: LibraryTab): void => {
-    if (tab === "works") {
-      setShowHistory(false);
-      setShowAssets(false);
-      window.location.assign("/works");
-      return;
-    }
-    if (tab === "assets") {
-      setShowHistory(false);
-      if (!showAssets) void toggleAssets();
-      return;
-    }
-    setShowAssets(false);
-    if (!showHistory) void toggleHistory();
-  };
+  // 资料库会话动作桥：面板里「接管继续聊 / 分叉 / 以此开新对话 / 预填」走这里，
+  // 与顶栏「新会话」、侧栏切会话同一组动作（不另造路径）。
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  useEffect(() => {
+    registerLibraryBridge({
+      getSessionId: () => sessionIdRef.current ?? null,
+      switchSession: (id) => switchSession(id),
+      startNewSession: () => startNewSession(),
+      prefillDraft: (text) => setPrefill({ text, nonce: Date.now() }),
+    });
+    return () => registerLibraryBridge(null);
+  }, [switchSession, startNewSession]);
 
   // 开著的 dropdown：点外面就收——浮层不该把人锁在原地。
   // （窄屏抽屉已 portal 到 document.body，节点不在 historyRef 子树内，所以
@@ -359,12 +366,46 @@ export function AgentChatSurface({
     variant,
   });
 
+  // 资料库成品拖进聊天区（整块都是靶，不只输入框）：协议见 lib/library/asset-drag.ts。
+  const [assetDropActive, setAssetDropActive] = useState(false);
+  const assetDropDepth = useRef(0);
+  const assetDropHandlers = {
+    onDragEnter: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasAssetDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      assetDropDepth.current += 1;
+      setAssetDropActive(true);
+    },
+    onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasAssetDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasAssetDrag(e.dataTransfer)) return;
+      assetDropDepth.current = Math.max(0, assetDropDepth.current - 1);
+      if (assetDropDepth.current === 0) setAssetDropActive(false);
+    },
+    onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasAssetDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      assetDropDepth.current = 0;
+      setAssetDropActive(false);
+      const ref = readDraggedAsset(e.dataTransfer);
+      if (!ref) return;
+      addLibraryRef(ref);
+      showLibraryToast(`已带入输入框 · ${ref.title}`);
+    },
+  };
+
   return (
     <div
+      {...assetDropHandlers}
       className={cn(
         // agent-chat-surface：手机端字级阶梯（agent-chat.css 的 ≤639.98px 块）的
         // 唯一锚点，桌面 ≥640px 无任何规则挂它，pixel-identical 不破。
         "agent-chat-surface",
+        "relative",
         isInline ? "flex min-h-0 flex-1 flex-col overflow-hidden pb-1" : "page-shell flex flex-col pb-4 pt-3",
       )}
       style={isInline ? undefined : { minHeight: "calc(100dvh - 5rem)", height: "calc(100dvh - 5rem)" }}
@@ -388,22 +429,9 @@ export function AgentChatSurface({
             提升为外层 flex item），外层 justify-between——五颗 44px 钮等距分布
             整行，零 DOM 搬动；5×44=220px 在 320px 宽也不换行。桌面渲染不变。 */}
         <div className="flex flex-wrap items-center gap-x-1 gap-y-1 max-sm:justify-between">
-          {/* 资产／历史：就是原本标题那块位置，点外即收的浮层机制沿用各自原本的
-              outside-click；图示即「logo」，不再挂文字标签。 */}
+          {/* 左上角资料库入口（桌面与手机统一在此）：一次点击直开「资产」，分面切换在面板头；未登录自身返回 null。 */}
           <div className="flex items-center gap-0.5 max-sm:contents">
-            <button
-              ref={historyTriggerRef}
-              type="button"
-              onClick={() => (showAssets ? setShowAssets(false) : void toggleHistory())}
-              onPointerEnter={() => { prefetchHistory(); prefetchAssets(); }}
-              onFocus={() => { prefetchHistory(); prefetchAssets(); }}
-              aria-expanded={showHistory || showAssets}
-              aria-label="资料库"
-              title="资料库：对话 · 作品 · 资产"
-              className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/45 outline-none transition-colors hover:bg-ios-blue/[0.12] hover:text-foreground/75 active:scale-95 focus:outline-none focus-visible:bg-black/[0.06] aria-expanded:bg-black/[0.06] aria-expanded:text-foreground/80 touch-manipulation max-sm:hidden"
-            >
-              <Boxes className="h-[1.125rem] w-[1.125rem]" aria-hidden="true" />
-            </button>
+            <LibraryLauncher />
           </div>
           {/* 右簇靠 ml-auto 顶到最右（中间没有 flex-1 的标题块可撑了）。
               窄屏 contents 后 ml-auto 自动失效，由外层 justify-between 接管。 */}
@@ -470,174 +498,15 @@ export function AgentChatSurface({
             <div ref={settingsTriggerWrapRef} className="absolute h-0 w-0 overflow-hidden" aria-hidden="true">
               <AgentSettingsPopover />
             </div>
-            {/* 历史浮层：触发钮＝顶栏那颗「历史」。宽屏＝agent-pop 下拉（fixed 定位与
-                outside-click 机制沿用）；窄屏＝底部抽屉（agent-param-drawer 轮子，
-                与参数抽屉同一份 CSS，不新造）。
-                窄屏抽屉 portal 到 document.body：卡片 section.lg-card 的 backdrop-filter
-                会当 fixed 后代的 containing block，留在卡片内抽屉会被缩到卡片大小
-                （不是全屏）；portal 后节点不在 historyRef 子树内，列与搜索框的
-                pointerdown 改由 historyDrawerRef 放行。
-                抽屉材质用 agent-pop（不透明弹层材质，兄弟历史/资产弹层同款），
-                不用半透 lg-sheet——底下消息流的字会透上来和列表字叠在一起。 */}
-            <div ref={historyRef} className="relative max-sm:contents">
-              {showHistory &&
-                (isNarrow ? (
-                  typeof document !== "undefined" &&
-                  createPortal(
-                    <div
-                      className="agent-param-scrim"
-                      ref={historyDrawerRef}
-                      role="presentation"
-                      onClick={(event) => {
-                        if (event.target === event.currentTarget) setShowHistory(false);
-                      }}
-                    >
-                      <div
-                        role="dialog"
-                        aria-modal="true"
-                        aria-label="对话历史"
-                        className="agent-param-drawer agent-pop"
-                      >
-                      {/* DESIGN.md §5：每张 sheet 都要有一条顶缘高光线。 */}
-                      <div className="pointer-events-none absolute inset-x-0 top-0 h-px rounded-t-[inherit] bg-gradient-to-r from-transparent via-white to-transparent opacity-80" />
-                      {/* 抓手是可见的可抓性提示；真正的关闭靠右上角按钮与点遮罩。 */}
-                      <span className="agent-param-drawer-grip" aria-hidden="true" />
-                      <div className="flex items-center gap-2 px-4 pb-2">
-                        <p className="min-w-0 flex-1 text-ios-subhead font-semibold text-foreground">对话</p>
-                        <button
-                          ref={historyCloseRef}
-                          type="button"
-                          onClick={() => setShowHistory(false)}
-                          aria-label="关闭历史"
-                          className="flex h-11 w-11 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-black/5 text-muted-foreground transition-colors hover:bg-black/[0.09] hover:text-foreground active:bg-black/[0.13] focus:outline-none focus-visible:ring-2 focus-visible:ring-ios-blue/30 motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
-                        >
-                          <X className="h-5 w-5" aria-hidden="true" />
-                        </button>
-                      </div>
-                      <div className="px-3"><AgentLibraryTabs active="chat" onPick={pickLibraryTab} /></div>
-                      {/* 搜索（仅窄屏抽屉；宽屏 w-56 放不下）：lg-float 框＋放大镜，
-                          16px 字级防 iOS 聚焦自动放大。 */}
-                      <div className="px-4 pb-2">
-                        <div className="lg-float flex h-11 items-center gap-2 rounded-[14px] px-3">
-                          <Search className="h-4 w-4 shrink-0 text-foreground/45" aria-hidden="true" />
-                          <input
-                            value={historyQuery}
-                            onChange={(e) => setHistoryQuery(e.target.value)}
-                            placeholder="搜索对话"
-                            aria-label="搜索对话"
-                            className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-foreground/40"
-                          />
-                        </div>
-                      </div>
-                      <div className="agent-param-drawer-body">
-                        <AgentSessionList
-                          sessions={historyList}
-                          loadError={historyError?.ownerId === chatHistoryUser?.id ? historyError?.message : null}
-                          currentSessionId={sessionId}
-                          switchingTo={switchingTo}
-                          startingNew={startingNew}
-                          query={historyQuery}
-                          formatLabel={formatSessionLabel}
-                          onPick={(id) => void onPickSession(id)}
-                          onStartNew={() => {
-                            setShowHistory(false);
-                            void onStartNewSession();
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>,
-                  document.body,
-                )
-              ) : (
-                  <div className="agent-pop agent-pop-in fixed left-1/2 top-[var(--agent-pop-top,5rem)] z-50 w-56 -translate-x-1/2 rounded-[18px] p-1.5">
-                    {/* DESIGN.md §5：每张 sheet 都要有一条顶缘高光线。 */}
-                    <div className="pointer-events-none absolute inset-x-0 top-0 h-px rounded-t-[inherit] bg-gradient-to-r from-transparent via-white to-transparent opacity-80" />
-                    <AgentLibraryTabs active="chat" onPick={pickLibraryTab} />
-                    <div className="agent-pop-scroll max-h-64 overflow-y-auto overscroll-contain">
-                      <AgentSessionList
-                        sessions={historyList}
-                        loadError={historyError?.ownerId === chatHistoryUser?.id ? historyError?.message : null}
-                        currentSessionId={sessionId}
-                        switchingTo={switchingTo}
-                        startingNew={startingNew}
-                        formatLabel={formatSessionLabel}
-                        onPick={(id) => void onPickSession(id)}
-                        onStartNew={() => {
-                          setShowHistory(false);
-                          void onStartNewSession();
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-            </div>
-            {/* 资产下拉浮层：触发钮已收进 ⋯ 菜单，fixed 定位与 outside-click 机制沿用。
-                ref wrapper 窄屏 contents 化的理由同历史浮层（不参与工具列分布计数）。 */}
-            <div ref={assetPanelRef} className="relative max-sm:contents">
-              {showAssets && (
-                <div className="agent-pop agent-pop-in fixed left-1/2 top-[var(--agent-pop-top,5rem)] z-50 w-64 -translate-x-1/2 rounded-[18px] p-1.5">
-                  {/* DESIGN.md §5：每张 sheet 都要有一条顶缘高光线。 */}
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-px rounded-t-[inherit] bg-gradient-to-r from-transparent via-white to-transparent opacity-80" />
-                  <AgentLibraryTabs active="assets" onPick={pickLibraryTab} />
-                  <div className="relative px-2.5 pb-1">
-                    <Search className="pointer-events-none absolute left-[13px] top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-foreground/45" />
-                    <input
-                      value={assetQuery}
-                      onChange={(e) => setAssetQuery(e.target.value)}
-                      placeholder="搜索资产…"
-                      className="w-full rounded-lg border border-input bg-black/5 py-1.5 pl-7 pr-3 text-ios-caption1 outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-ios-blue"
-                    />
-                  </div>
-                  {assetPacks === null ? (
-                    <p className="px-2.5 py-3 text-center text-ios-caption1 text-foreground/45">
-                      正在加载资产…
-                    </p>
-                  ) : assetPacks.length === 0 ? (
-                    <p className="px-2.5 py-3 text-center text-ios-caption1 text-foreground/45">
-                      还没有保存过资产
-                    </p>
-                  ) : (
-                    <div className="agent-pop-scroll max-h-64 overflow-y-auto overscroll-contain">
-                      {assetPacks.map((pack) => {
-                        const activating = activatingPackId === pack.id;
-                        return (
-                          <div
-                            key={pack.id}
-                            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-black/5"
-                          >
-                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                              <span className="block truncate text-ios-caption1 font-medium text-muted-foreground">
-                                {pack.title}
-                              </span>
-                              <span className="block truncate text-ios-caption2 text-foreground/45">
-                                {pack.items.length} 项
-                                {pack.digest ? ` · ${pack.digest.slice(0, 48)}${pack.digest.length > 48 ? "…" : ""}` : ""}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              disabled={activating}
-                              onClick={() => void onActivatePack(pack)}
-                              className="shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-ios-caption1 font-medium text-ios-blue transition-colors hover:bg-ios-blue/10 disabled:cursor-wait disabled:opacity-60"
-                            >
-                              {activating ? "使用中…" : "使用此包"}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  <p className="px-2.5 pt-1 pb-1.5 text-ios-caption2 text-foreground/35">
-                    新会话将携带此资产包
-                  </p>
-                </div>
-              )}
-            </div>
             {headerExtra}
           </div>
         </div>
       </header>
+      {assetDropActive ? (
+        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-[24px] bg-ios-blue/[0.06] ring-2 ring-inset ring-ios-blue/40" aria-hidden="true">
+          <span className="rounded-full bg-white/95 px-4 py-2 text-ios-subhead font-medium text-ios-blue shadow-[0_6px_20px_rgba(0,0,0,0.12)]">松手带入对话</span>
+        </div>
+      ) : null}
 
       {/* D-24：承接使用者已打的半句话，点一下搬进输入框接着写（不自动送出，
           半句话直接送可能立刻扣费）；右侧「放弃」直接丢掉。 */}

@@ -13,6 +13,7 @@ import { authHeaders } from "@/lib/canvas/client";
 import { hasReflectedParams, reflectParams } from "@/lib/agent/agent-param-reflect";
 import { listAgentSessions, type AgentSessionSummary } from "@/lib/agent/agent-chat-client";
 import { subscribeAgentSurfaceActions } from "@/lib/agent/agent-surface-actions";
+import { openLibrary } from "@/lib/library/library-store";
 import { buildAnchorMessage, buildReanchorMessage, deriveBatchAnchor, shouldOfferBatchAnchor } from "@/lib/agent/agent-batch-anchor";
 import type { AgentAudioItem, AgentImageItem, AgentVideoItem } from "@/lib/agent/agent-chat-types";
 import type { AssetPack, AssetPackItem } from "@/lib/media/asset-pack-store";
@@ -266,10 +267,10 @@ export function useAgentSurfaceSessionActions(P: AgentSurfaceSessionActionsProps
   // 深链每次交接都恢复目标；旧请求竞态由 hook 的 connectSeqRef 守卫。
   // 清 query 不开新会话，恢复失败也不抹掉已有内容与失败反馈。
   useEffect(() => {
-    if (!P.initialSessionId) return;
+    if (!P.initialSessionId || !P.chatHistoryUser) return;
     didAutoFreshStartRef.current = true;
     void P.switchSession(P.initialSessionId);
-  }, [P.initialSessionId, P.switchSession]);
+  }, [P.initialSessionId, P.switchSession, P.chatHistoryUser?.id]);
 
   /** 开新对话：旧会话留在历史里可切回；成功后收 dropdown 并让历史目录重拉。 */
   const onStartNewSession = useCallback(async (): Promise<void> => {
@@ -291,13 +292,26 @@ export function useAgentSurfaceSessionActions(P: AgentSurfaceSessionActionsProps
   // 走 window CustomEvent。回 true＝本面处理掉了，桥会 preventDefault，让
   // 侧栏知道不必退回导航；"exit" 无 onExit 时回 false，侧栏自行导航。
   useEffect(() => {
-    return subscribeAgentSurfaceActions((action) => {
+    return subscribeAgentSurfaceActions((action, params) => {
       switch (action) {
+        case "open-conversation":
+          if (typeof params?.sessionId !== "string" || !/^[0-9a-f-]{36}$/i.test(params.sessionId)) return false;
+          void P.switchSession(params.sessionId);
+          return true;
+        case "open-assets":
+          openLibrary("asset");
+          return true;
+        case "open-history":
+          openLibrary("chat");
+          return true;
+        case "open-generation-history":
+          openLibrary("history");
+          return true;
         case "assets":
-          void toggleAssets();
+          openLibrary("asset");
           return true;
         case "history":
-          void toggleHistory();
+          openLibrary("chat");
           return true;
         case "settings":
           P.openSettings();
@@ -313,7 +327,7 @@ export function useAgentSurfaceSessionActions(P: AgentSurfaceSessionActionsProps
           return false;
       }
     });
-  }, [toggleAssets, toggleHistory, P.openSettings, onStartNewSession, P.onExit]);
+  }, [toggleAssets, toggleHistory, prefetchAssets, prefetchHistory, P.openSettings, onStartNewSession, P.onExit]);
 
   // quota 字段保留在 hook state 里但不再展示——余额端点缺失是已知稳态，
   // 展示「余额未知」只浪费布局空间，扣费仍正常记账。

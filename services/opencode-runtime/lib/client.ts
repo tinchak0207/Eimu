@@ -254,7 +254,7 @@ async function acquireRateSlot(key: string, signal?: AbortSignal): Promise<void>
 // TODO（WP3 待验证）：本包不改 SITE_BASE——/api/biz/* 是否也在 store.tinchak0207.xyz/
 // image-control 快路径上存在尚未验证（控面是落后分叉，可能没有 /api/biz/* 路由），
 // 保持走公网本站 origin；验证后再决定是否切换。
-export const SITE_BASE = "https://image.tinchak0207.xyz"
+export const SITE_BASE = (process.env.EIMU_SITE_BASE || "https://image.tinchak0207.xyz").replace(/\/+$/, "")
 
 /**
  * 签章 + 出网的共用核心：key 解析、限流、header 组装只写一次。

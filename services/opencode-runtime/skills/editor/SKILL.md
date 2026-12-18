@@ -16,6 +16,27 @@ description: 剪辑域 Expert 配方库总入口。触发时机：时间线编�
 
 本目录是剪辑域 Expert 的 must-load 配方库。优先用 timeline 高级工具完成素材入轨、剪切、混音、质检与导出。高级工具出现已记录的不可恢复原始错误时，只有实际持有合法现存底层工具才可具名降级；记录工具名、失败原因、输入产物与输出验证，不新增通用run_py权限绕过领域工具面。无合法降级入口则如实回报阻塞。
 
+## 先选路：默认时间轴，成片必须出自它（不许混做）
+
+服务端没有从 v2 时间轴出 mp4 的路径，本机导出也还没上线，所以成片由你按时间轴文档合成。任何剪辑任务默认走时间轴路：
+
+1. 素材先 `video_upload` 拿公网 URL，作为 `generation` 来源登记（`add_asset`）；`timeline_v2_create` 建本会话的时间线，`add_item` 落轨；变速曲线＝把素材拆成多段、每段不同 `speed`。
+2. 落轨后立刻 `workspace_focus(surface=timeline)` 打开界面，回报里用人话引导用户拖动、裁切。
+3. 要 mp4 时：先 `timeline_v2_get` 读最新版本，**严格按文档里每个片段的素材、入点、时长、变速、转场、字幕**用 ffmpeg 合成（这是「时间轴→文件」的唯一转换，不许另起一套剪法），回报写明 `timeline_id@版本号`，如实说「按这版时间轴合成」。
+4. 只有派单明说不要时间轴／只要文件，或素材登记不进时间轴（如实写原因）时，才走纯后端合成；此时不建时间线、不调 `workspace_focus(timeline)`，交付只说成片已合成，不许提时间轴。
+
+## 时间轴工作面（v2，2026-11-29 起的剪辑主路径）
+
+用户屏幕右侧有「时间轴」工作面，人只能浏览、拖动、裁切、分割、复制粘贴、删除、撤销；**其余全部由你编辑**，用户看着你的改动实时动起来。编排、落轨、转场、关键帧、字幕、HTML 动画组件一律走 `timeline_v2_*`，状态唯一真源是网关里的 TimelineDoc v2（画布全部在浏览器本地渲染，服务器只存 DSL 和字节）。
+
+1. 开工先 `timeline_v2_list` 找 timeline_id（不够就 `timeline_v2_create`），再 `timeline_v2_get` 读全文；写入必带 `timeline_id` + `base_version`，对不上先重读，不要盲重试。
+2. 读回里 `ui.looking_at` 就是用户说「这段／这里」的指代（选中片段 → 框选区间 → 播放头所在片段）；`human_changes_since_last_read` 是人手动改过的地方，**不许覆盖**，被人锁的片段不许解。
+3. 小改用 `timeline_v2_ops`（原子批）；整段重剪用 `timeline_v2_write`；回退用 `timeline_v2_history` 查版本再 `timeline_v2_restore`（回退生成新版本，历史不丢）。
+4. 片段上 `unsupported` 非空＝本机预览暂不渲染该效果，如实告诉用户，不许说「已生效」。
+5. 想让用户立刻看到结果，`workspace_focus(surface=timeline)`；用户正在拖动时系统会延后，不要反复切。
+6. 做 HTML 动画组件（标题动效、数据卡、转场花样）读 `skills/editor/html-component/SKILL.md`。
+7. 旧 `timeline_ops / timeline_query / timeline_restore` 操作的是旧时间线（与工作面无关），除非用户明确要老链路，不用。母带导出（`timeline_master`）与信号质检（`timeline_lint`）目前仍只认旧时间线，v2 目前没有任何自动导出（本机导出未上线）。
+
 ## 硬规则（先于一切）
 
 1. **状态唯一真源 = 时间线 JSON（per-session）**。任何变更前先 `timeline_query(what=state)` 摸底，变更后回读 diff；**禁止凭记忆猜剪辑点或剩余时长**。

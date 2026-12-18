@@ -94,7 +94,7 @@ test("persona 形状：id/label 钉死、工具白名单逐 id 存在于 harness
       `工具 id "${toolId}" 不在 harness-tool-registry 真源集（幻影工具禁入白名单）`,
     );
   }
-  // 白名单钉死 11 件：timeline_* 八件套 + editing_manifest + audio_first_timeline + video_upload
+  // 白名单钉死 19 件：timeline_* 八件套 + v2 七件 + workspace_focus + editing_manifest + audio_first_timeline + video_upload
   assert.deepEqual([...EDITOR_PERSONA_TOOL_IDS], [
     "timeline_ops",
     "timeline_query",
@@ -104,6 +104,14 @@ test("persona 形状：id/label 钉死、工具白名单逐 id 存在于 harness
     "timeline_master",
     "timeline_lint",
     "timeline_restore",
+    "timeline_v2_list",
+    "timeline_v2_create",
+    "timeline_v2_get",
+    "timeline_v2_ops",
+    "timeline_v2_write",
+    "timeline_v2_history",
+    "timeline_v2_restore",
+    "workspace_focus",
     "editing_manifest",
     "audio_first_timeline",
     "video_upload",

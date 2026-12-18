@@ -5,6 +5,7 @@ import path from "node:path"
 import { loadUserSettings, sweepStaleRows } from "./persistence"
 import { subagentParentState, initSubagent, recoverReworkRunsOnStartup, SUBAGENT_UNTRUSTED_PREFIX, renderSubagentNoteWakeContent, renderSubagentNoteQueueBlock, composeSubagentWakeInjection, composeNoteWakeInjection } from "./subagent"
 import { setDirectorEmitter, setDirectorSessionResolver } from "./director"
+import { setTimelineEmitter } from "./timeline-v2/store.ts"
 import { setSteerTurnDeliverer } from "./steer-gw.ts"
 import { setQueuedUserMessageDeliverer } from "./queued-user-messages.ts"
 import { handleSendMessage } from "./messages-gw.ts"
@@ -60,6 +61,10 @@ import { startWorkflowWakeScanner } from "./workflow-gw.ts"
 // 子代理（director3d 等）的 opencode 子会话不在主 sessions 表：director_* 工具以子会话 id 调进来时
 // 回落到父会话（场景文档、导演卡、全屏导演台都按父会话 id 落账），否则 director_get_state 恒 404「session not found」。
 setDirectorEmitter((sid, name, data) => {
+  const st = resolveSession(sid) ?? subagentParentState(sid)
+  if (st) emitToSession(st, name, data)
+})
+setTimelineEmitter((sid, name, data) => {
   const st = resolveSession(sid) ?? subagentParentState(sid)
   if (st) emitToSession(st, name, data)
 })
@@ -303,7 +308,10 @@ function subagentWakeBlock(run: SubagentWakeRun): string {
   const rawPayload = run.status === "ok" ? run.summary : run.error || run.summary || "未知原因"
   const artifactLines = (run.artifacts ?? [])
     .slice(0, 20)
-    .map((a) => `- ${a.kind === "audio" ? "音频" : a.kind === "film" ? "成片" : "视频"}：${a.url}`)
+    .map((a) => {
+      const kindLabel = a.kind === "audio" ? "音频" : a.kind === "film" ? "成片" : "视频"
+      return `- [${kindLabel}](${a.url})`
+    })
     .join("\n")
   const artifactsBlock = artifactLines
     ? `\n这一路已经产出的成品（可直接取用，不要因为本路失败或超时就把它们当没做过）：\n${artifactLines}`
@@ -314,8 +322,8 @@ function subagentWakeBlock(run: SubagentWakeRun): string {
   return (
     `【子代理${verdict}·系统自动唤醒】「${safeLabel}」这一路已${verdict}。` +
     `\n${SUBAGENT_UNTRUSTED_PREFIX}\n` +
-    (run.status === "ok" ? `完成内容 / 成品或落差：${payload}` : `未完成原因：${payload}`) +
-    `\n请基于以上真实结果立即继续推进（汇总/补派/返工），并简报当前进度。若尚有其他子代理在跑，可用 subagent_status 工具查询并在简报里说明还剩几路在跑；注意：最终成品未交付前，禁止宣称「已全部完成」，禁止结束回合等待用户——没有可推进动作时也要说明下一步计划。` +
+    (run.status === "ok" ? `内容摘要：${payload}` : `未完成原因：${payload}`) +
+    `\n这是后台自动通知，不是用户的新发言。不要复述「已收到通知」，也不要向用户汇报后台进度、队列、内部 ID 或运行状态。请基于以上真实结果继续推进：若还有后续工序或需要补救，直接静默继续干活；若已有可交付给用户的成品，或遇到需要用户知情/拍板的真问题，再用第一人称自然口吻告诉用户（成品用 [作品名](链接) 附上，不提子代理、task_id 或运行编号）；若只是无需打扰的中间结果，简短收尾或不必多说。` +
     `${artifactsBlock}`
   )
 }

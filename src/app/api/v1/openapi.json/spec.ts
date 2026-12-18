@@ -1,4 +1,4 @@
-import { getSiteUrlFromEnv } from "@/lib/site-url";
+import { API_ORIGIN } from "@/lib/site-url";
 
 import { COMPONENTS } from "./spec-components";
 import { PATHS, bearerAuth } from "./spec-paths";
@@ -23,7 +23,7 @@ export const SPEC = {
     version: "1.0.0",
   },
   servers: [
-    { url: `${getSiteUrlFromEnv()}/v1`, description: "Production" },
+    { url: `${API_ORIGIN}/v1`, description: "Production" },
     { url: "https://image.tinchak0207.xyz/v1", description: "Legacy (旧域名，仍可用)" },
   ],
   security: [bearerAuth],

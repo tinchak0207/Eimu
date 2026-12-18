@@ -232,11 +232,12 @@ export function renderSubagentNoteWakeContent(note: { id: string; label: string;
   const rawBody = String(note.text ?? "").split(SUBAGENT_UNTRUSTED_PREFIX).join("").trim()
   const cleaned = scrubSubagentPayload(rawBody) || "（本路回报无可读正文。）"
   return (
-    `【子代理${kindText}·系统自动唤醒】「${safeLabel}」这一路在跑，刚发来一条回报（**不是在途结果的完成宣告**）：\n` +
+    `【子代理${kindText}·系统自动唤醒】「${safeLabel}」这一路在跑，刚发来一条后台动态（尚未完成）：\n` +
     `${SUBAGENT_UNTRUSTED_PREFIX}\n${cleaned}\n\n` +
-    `请据此决定下一步：需要纠偏就用 subagent_message 给它追加指示（可带 mode/expected_turn_id 精确 steer）；` +
-    `若它在等你回答，用 subagent_message（kind:"question" 并带上返回的 question_id）回报答案；` +
-    `其余情况继续推进你手上的活，不要空转等它。最终成品未交付前，禁止宣称「已全部完成」。`
+    `内部子代理沟通全在幕后完成，绝对不要向用户转述进度队列或任何内部编号。` +
+    `需要纠偏就用 subagent_message 给它追加指示（可带 mode/expected_turn_id 精确 steer）；` +
+    `若它在等你回答，用 subagent_message（kind:"question" 并带上返回的 question_id）回复它（确实需要用户回答时再自然地向用户提问）；` +
+    `纯进度无需打扰用户也不要为此另开一轮，静默继续手上的事即可。`
   )
 }
 
@@ -305,7 +306,7 @@ export function composeNoteWakeInjection(queueBlock: string, triggerContent: str
   if (!queueBlock) return triggerContent
   return (
     `${queueBlock}\n\n` +
-    "以上是尚未送达的子代理回报，不是用户发言，不要复述到用户屏幕。阻塞和提问要处理；纯进度不要为此另开工具回合，也不要向用户播报内部编号。最终成品未交付前，禁止宣称已全部完成。"
+    "以上是幕后内部动态，不是用户发言，绝对不要向用户转述进度队列或任何内部编号。只处理其中的阻塞和真正需要用户回答的问题；纯进度无需打扰用户，也不要为此另开一轮。"
   )
 }
 

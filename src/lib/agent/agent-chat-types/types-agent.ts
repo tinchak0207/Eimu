@@ -105,4 +105,6 @@ export interface AgentSessionHistoryResponse {
   replay_first_id: number | null;
   /** 网关取不到全量历史、降级为仅 ring 回放时的标记：客户端应放弃重建走全量回放。 */
   fallback?: "replay_only";
+  /** 仅 ?limit= 尾部请求：true＝前面还有更早的消息（客户端应再拉全史补齐）；缺省/false＝已是全部。 */
+  partial?: boolean;
 }

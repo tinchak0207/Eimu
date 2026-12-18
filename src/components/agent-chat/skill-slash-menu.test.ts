@@ -263,7 +263,7 @@ test("源码探针：Esc 分支不送出不清理，关着菜单时的既有送�
   // 关着菜单的既有行为（送出/换行/IME）逐字仍在——本片不许动这条路径。
   assert.match(composer, /if \(event\.key === "Enter" && !event\.shiftKey\) \{/);
   assert.match(composer, /if \(event\.nativeEvent\.isComposing \|\| event\.keyCode === 229\) return;/);
-  assert.match(composer, /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length, P\.attachments\);/);
+  assert.match(composer, /const canSend = computeCanSend\(P\.trimmed, readyRefs\.length \+ libraryRefs\.length, P\.attachments\);/);
 });
 
 /* ================================================================== */

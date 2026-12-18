@@ -34,3 +34,9 @@ if (typeof window === "undefined" && process.env.NEXT_PUBLIC_LOCAL_TEST_MODE ===
 export const LOCAL_TEST_MODE = shouldBypassAuthForLocalTest({
   NEXT_PUBLIC_LOCAL_TEST_MODE: process.env.NEXT_PUBLIC_LOCAL_TEST_MODE,
 });
+
+const requestedLocalTestUserId = Number(process.env.NEXT_PUBLIC_LOCAL_TEST_USER_ID ?? "0");
+/** Only the existing local-test gate may select a fixture account. */
+export const LOCAL_TEST_USER_ID = LOCAL_TEST_MODE && Number.isSafeInteger(requestedLocalTestUserId) && requestedLocalTestUserId >= 0
+  ? requestedLocalTestUserId
+  : 0;

@@ -179,14 +179,9 @@ export function formatDeliveryGateNotice(
   mark: string = DELIVERY_GATE_MARK,
 ): string {
   if (result.missing.some((field) => field.startsWith("artifact:"))) {
-    return `${mark}${result.reason?.replace(ARTIFACT_VERIFY_BLOCKED_MARK, "") || "产物缺少可用交付证据，请重新验证。"}`
+    return `${mark}${result.reason?.replace(ARTIFACT_VERIFY_BLOCKED_MARK, "") || "产物缺少可用交付证据，请重新验证。"}（不要把内部检查标记发给用户。）`
   }
-  const c = contracts[agent]
-  const total = c
-    ? c.requiredFields.length + (c.qcSignatureRequired && !c.requiredFields.includes("qc") ? 1 : 0)
-    : result.missing.length
-  const delivered = Math.max(total - result.missing.length, 0)
-  return `${mark}缺少契约栏位：${result.missing.join("、")}（该 Expert 交付契约要求 ${total} 栏，实到 ${delivered} 栏）。此交付物视为未完整，请勿直接放行。`
+  return `${mark}仍有部分必要内容未交齐（缺失：${result.missing.join("、")}），请先补全或如实说明，不要把内部检查标记发给用户。`
 }
 
 /**
@@ -207,7 +202,7 @@ export function renderContractDirective(
   const fields = c.requiredFields.slice()
   if (c.qcSignatureRequired && !fields.includes("qc")) fields.push("qc")
   const fieldList = fields.join(",")
-  return `\n\n【交付契约·系统注入】本次交付正文必须逐字出现以下栏位名并各带实质内容（缺整栏＝未交付，系统闸门将逐栏核对）：${fieldList}。最终返回单个顶层JSON，键就是上述字段，字段值可用自然语说明；不要再造另一份最终格式。过程工具回执保持原样。qc写制作自查与独立审阅证据的覆盖范围，不能自证质量；无真实产物的字段明确失败与原因。系统字段存在性检查不等于独立质量验收。`
+  return `\n\n【交付契约·系统注入】本次交付正文必须逐字出现以下栏位名并各带实质内容（缺整栏＝未交付，系统闸门将逐栏核对）：${fieldList}。最终返回单个顶层JSON，键就是上述字段，字段值用平实简洁的实质内容说明，不要写官腔废话；不要再造另一份最终格式。过程工具回执保持原样。qc写制作自查与独立审阅证据的覆盖范围，不能自证质量；无真实产物的字段明确失败与原因。系统字段存在性检查不等于独立质量验收。`
 }
 
 /**
@@ -225,7 +220,7 @@ export function buildReworkDirective(
       "【系统修正指令·自动重派（上限 1 次，本次为第 1 次）】",
       result.reason || "登记产物尚无可用交付证据。",
       "修复当前登记产物：有外链的产物调用 artifact_verify 核实当前 URL；无外链本地文件须保留可安全读取且 hash/bytes 与登记一致的真实文件。",
-      "不得只在正文补状态或伪造验证字段；完成修复后重新交付原任务的完整结果。",
+      "不得只在正文补状态或伪造验证字段；完成修复后保持输出简洁实质，直接重新交付原任务的完整结果。",
     ].join("\n")
   }
   const c = contracts[agent]
@@ -238,6 +233,6 @@ export function buildReworkDirective(
     "【系统修正指令·自动重派（上限 1 次，本次为第 1 次）】",
     `上一轮交付缺少契约栏位：${result.missing.join("、")}。这些栏位必须在交付正文中以可机器匹配的形式出现（栏位名原样出现＋实质内容，缺整栏＝未交付）。`,
     `该 Expert（${agent}）交付契约共 ${total} 栏：${fieldList}。`,
-    "本次为同一任务的修正重派：原任务内容与其余要求全部保持不变，请在上一轮交付基础上补齐上述缺失栏位，重新交付完整结果。",
+    "本次为同一任务的修正重派：原任务内容与其余要求全部保持不变，请在上一轮交付基础上补齐上述缺失栏位，保持输出简洁实质（不写官腔废话），重新交付完整结果。",
   ].join("\n")
 }

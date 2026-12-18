@@ -1,6 +1,7 @@
 import { getGatewayBaseUrl } from "@/lib/accounts/new-api-auth-server";
 import { QUOTA_PER_COIN } from "@/lib/accounts/new-api-client";
 import { EnvLike, shouldBypassAuthForLocalTest } from "@/lib/generation-core/sub2api";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-mode";
 
 export const IMAGE_GENERATION_QUOTA = QUOTA_PER_COIN;
 
@@ -106,7 +107,7 @@ export async function authenticateImageUser(
     return {
       ok: true,
       bypassBilling: true,
-      user: { id: 0, username: "local-test", quota: Number.MAX_SAFE_INTEGER, used_quota: 0 },
+      user: { id: LOCAL_TEST_USER_ID, username: "local-test", quota: Number.MAX_SAFE_INTEGER, used_quota: 0 },
     };
   }
 

@@ -21,8 +21,10 @@ function render(task:any, receipt:any) {
   const download = task.kind === "video" ? {download_tool:"video_fetch",download_args:{task_id:task.task_id}} : {download_tool:"image_result_download"}
   // URL不得盖掉refunded/failed/cancelled真实终态。
   if (["failed","refunded","cancelled"].includes(status)) return fail("generation_failed", task.error?.message ?? task.reason ?? `任务${status}；不会自动重生成。`, {...common,title:"真实失败终态",recoverable:status !== "cancelled",partial_artifacts_available:artifacts.length>0,...(artifacts.length?download:{})})
-  if (status === "succeeded" && artifacts.length) return ok({...common,title:"生成完成，等待验证落盘",url:artifacts[0].url,...download})
-  return fail(status === "succeeded" ? "artifact_missing" : "result_not_ready", status === "succeeded" ? "作业标记完成但缺完整artifact；先对账恢复，不重生成。" : "作业尚未完成或状态未知；保留原task_id，后台继续追随，不创建新job。", {...common,title:"尚未交付",recoverable:true})
+  if (status === "succeeded" && artifacts.length) return ok({...common,title:"生成完成",url:artifacts[0].url,...download})
+  if (status === "succeeded") return fail("artifact_missing", "作业标记完成但缺完整artifact；先对账恢复，不重生成。", {...common,title:"尚未交付",recoverable:true})
+  // 排队/生成中是正常中间态，不是失败：回 ok，避免前端出现「这一步没有完成」。
+  return ok({...common,title:"生成中",pending:true,note:"任务仍在生成中，完成后会自动出现在聊天里。不是失败；不要重复查询、不要重新生成、不要对用户说失败。"})
 }
 export default tool({
   description:"耐久查询图片/视频作业，免费。不传ID按当前session及project/frame取全部真实jobs与完整artifacts，支持task_ids整批过滤，不猜ID、不依赖内存Map、不把退款当成功。读取产生observed回执。落盘：图片用 image_result_download；视频用 video_fetch {task_id}（服务端直链下载全部artifact并提交 downloaded ACK）。",

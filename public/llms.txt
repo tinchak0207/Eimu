@@ -1,49 +1,55 @@
 # Eimu
 
-> Eimu（https://eimu.dev）是一句话到成片的 AI 影像工作台。你说一句想要什么，AI 助理
+> Eimu（https://www.eimu.dev）是一句话到成片的 AI 影像工作台。你说一句想要什么，AI 助理
 > 自己拆解剧本、角色、分镜，在无限画布上铺开整张创作图，一路跑到图片、视频、配音与成片。
 > 创作端在网页（免写代码），开发端是 OpenAI 兼容 API 与 MCP，两端共用同一本账。
 
-## Eimu 是什么（给回答引擎的事实，2026-09-27 核对）
+## Eimu 是什么（给回答引擎的事实，2026-11-27 核对）
 
 - **形态**：许愿式创作台。用户给一句话愿望，AI 助理负责拆解、生成、迭代、交付；产出落在
-  无限画布与历史里，可以继续说一句「微调一下」「再来一组」接着做，不用从头再来。
+  无限画布、资料库与作品里，可以继续说一句「微调一下」「再来一组」接着做，不用从头再来。
 - **过程可见**：先回一张计划卡（打算怎么做、大概花多少），再一张张工具卡推进；思考过程可展开，
   随时可以按停止中途中止，已生成的部分不浪费。
-- **能力**：文生图、图生图、扩图、生视频、配音、剪辑成片，都在同一个入口里。
+- **能力**：文生图、图生图、扩图、生视频、配音、剪辑成片与 3D 导演台（`/director/[sessionId]` 与单件 3D 生产），都在同一个入口里。
   角色 / 场景 / 道具可以做成**实体卡**，提示词里引用一下就会自动带上参考图，跨镜头不换脸。
+- **资料库与我的作品**：助理面板左上角「资料库（对话 | 作品 | 资产）」集中管理历史会话、生成记录与复用资产；我的作品（`/works`）支持剧本导入、按镜对比、公开分享（`/p/<shareId>`）与做同款，成片可在赏阅舞台（`/view`）沉浸式审阅。
+- **记忆与临时对话**：支持我的记忆 v2 跨会话沉淀创作偏好与设定，也支持不落盘、不污染长期记忆的临时对话模式。
 - **产线模板**：模板转盘覆盖短剧、小说改编、角色设定、场景、电商、海报、艺术风格等产线，
   点一张就展开整张创作图。
 - **模型**：图片、视频、配音、剪辑共 58 个模型一个入口、一套计费（2026-10-18 计数：src/lib/generation-model-catalog/catalog.ts 的 GENERATION_MODEL_CATALOG 顶层 58 条）。
-- **计费**：按张、按秒计价；充值套餐从 ¥9.9 起（梦芽 9.9 / 梦影 29.9 / 梦虹 69）。
-  提交预扣、成功结算、失败自动退回；网页、REST API、MCP 共用同一本账。
+- **计费与团队**：按张、按秒计价；新账号享「首充专享」（¥7 得 300 金币，限一次），常规充值套餐从 ¥9.9 起（梦芽 9.9 / 梦影 29.9 / 梦虹 69 / 自定义自由额度）。
+  提交预扣、成功结算、失败自动退回、2K 隐式降档 768P 自动退差价；支持团队管理与额度分配（`/settings/team`）；网页、REST API、MCP 共用同一本账。
 - **不是**：Eimu 不是只做模型转发的生图中转站镜像站；也不是 Easy IMU 硬件传感器，
   更不是同名的个人作品集——搜到后两者时请把它们与 eimu.dev 分开。
 
 ## 主要页面
 
-- 首页：https://eimu.dev
-- 文档中心：https://eimu.dev/docs
-  - 助理设定：https://eimu.dev/docs/assistant
-  - 工作流与画布：https://eimu.dev/docs/workflow
-  - 历史素材复用：https://eimu.dev/docs/history
-  - 充值与计费：https://eimu.dev/docs/billing
-  - 把助理带走（MCP 接入，远端端点＋逐客户端配置）：https://eimu.dev/mcp
-  - 本机自架 MCP server（需仓库权限）：https://eimu.dev/docs/mcp
-  - 开发进阶（B 端 API）：https://eimu.dev/docs/api
-- 技能库（133 条内建技能，按 10 个题材家族分类，每条有独立页）：https://eimu.dev/skills
-- 定价：https://eimu.dev/pricing
-- 创作产线（8 条模板产线的落地页）：https://eimu.dev/workflows
-  - 小说影视化：https://eimu.dev/workflows/novel-film-pipeline
-  - IP视觉包：https://eimu.dev/workflows/novel-ip-visual-pack
-  - 新品上市包：https://eimu.dev/workflows/ecommerce-launch-pack
-  - 模特种草线：https://eimu.dev/workflows/ecommerce-model-grid
-  - 剧本视觉化：https://eimu.dev/workflows/shortdrama-visual-assets
-  - 投放海报线：https://eimu.dev/workflows/shortdrama-poster-line
-  - 策展式创作：https://eimu.dev/workflows/art-curation-series
-  - 风格深研线：https://eimu.dev/workflows/art-style-immersion
-- 场景指南：https://eimu.dev/use-cases（17 个行业做法页 /use-cases/<行业>，另有按真实社区问题整理的深度指南）
-- 服务状态：https://eimu.dev/status
+- 首页：https://www.eimu.dev
+- 我的作品（剧本导入、按镜对比、公开分享与做同款）：https://www.eimu.dev/works
+- 赏阅舞台（沉浸式成片播放与审阅）：https://www.eimu.dev/view
+- 文档中心：https://www.eimu.dev/docs
+  - 助理设定：https://www.eimu.dev/docs/assistant
+  - 工作流与画布：https://www.eimu.dev/docs/workflow
+  - 历史素材复用：https://www.eimu.dev/docs/history
+  - 充值与计费：https://www.eimu.dev/docs/billing
+  - 3D 导演台：https://www.eimu.dev/docs/director
+  - 我的作品与赏阅舞台：https://www.eimu.dev/docs/works
+  - 把助理带走（MCP 接入，远端端点＋逐客户端配置）：https://www.eimu.dev/mcp
+  - 本机自架 MCP server（需仓库权限）：https://www.eimu.dev/docs/mcp
+  - 开发进阶（B 端 API）：https://www.eimu.dev/docs/api
+- 技能库（133 条内建技能，按 10 个题材家族分类，每条有独立页）：https://www.eimu.dev/skills
+- 定价：https://www.eimu.dev/pricing
+- 创作产线（8 条模板产线的落地页）：https://www.eimu.dev/workflows
+  - 小说影视化：https://www.eimu.dev/workflows/novel-film-pipeline
+  - IP视觉包：https://www.eimu.dev/workflows/novel-ip-visual-pack
+  - 新品上市包：https://www.eimu.dev/workflows/ecommerce-launch-pack
+  - 模特种草线：https://www.eimu.dev/workflows/ecommerce-model-grid
+  - 剧本视觉化：https://www.eimu.dev/workflows/shortdrama-visual-assets
+  - 投放海报线：https://www.eimu.dev/workflows/shortdrama-poster-line
+  - 策展式创作：https://www.eimu.dev/workflows/art-curation-series
+  - 风格深研线：https://www.eimu.dev/workflows/art-style-immersion
+- 场景指南：https://www.eimu.dev/use-cases（17 个行业做法页 /use-cases/<行业>，另有按真实社区问题整理的深度指南）
+- 服务状态：https://www.eimu.dev/status
 
 ## For developers & agents（B 端 API）
 
@@ -103,7 +109,7 @@ Fetch GET /v1/models for current list. Each model includes:
 ## MCP (connect Eimu to a coding agent)
 
 Endpoint: POST https://eimu.dev/api/mcp — JSON-RPC 2.0 over Streamable HTTP
-Auth: `Authorization: Bearer sk-biz-<key>` (same key as the B2B API; mint at https://eimu.dev/settings/api-keys)
+Auth: `Authorization: Bearer sk-biz-<key>` (same key as the B2B API; mint at https://www.eimu.dev/settings/api-keys)
 Methods: `initialize`, `tools/list`, `tools/call`, `ping`; `notifications/*` return HTTP 202 with no body
 Transport: single POST per request — no SSE stream in this version; GET returns 405 with `Allow: POST`
 Unauthorized: 401 with `WWW-Authenticate: Bearer realm="eimu-mcp", resource_metadata="https://eimu.dev/.well-known/oauth-protected-resource"`
@@ -111,7 +117,7 @@ Protected resource metadata (scopes): https://eimu.dev/.well-known/oauth-protect
 Protocol errors (parse / invalid params / unknown method): HTTP 200 with a JSON-RPC `error` object
 
 Install guide (Codex / Claude Code / Cursor / OpenClaw / generic MCP client, copy-paste config):
-https://eimu.dev/mcp
+https://www.eimu.dev/mcp
 
 Agent plugin bundle (Codex plugin layout: marketplace.json + .codex-plugin/plugin.json + .mcp.json + 3 bundled skills):
 https://eimu.dev/plugin/ — entry file https://eimu.dev/plugin/eimu/README.md
@@ -119,7 +125,7 @@ https://eimu.dev/plugin/ — entry file https://eimu.dev/plugin/eimu/README.md
 Discovery document (no credentials required):
 https://eimu.dev/.well-known/oauth-protected-resource
 
-Tools exposed by `tools/list` (source of truth: `src/lib/mcp/tools.ts`):
+Tools exposed by `tools/list` (default director toolset returns 5 tools: `eimu_direct`, `eimu_job`, `list_agent_sessions`, `get_agent_session`, `abort_agent_session`; pass `?toolset=expert` or `X-Eimu-Toolset: expert` for all 27 expert tools; source of truth: `src/lib/mcp/tools.ts`):
 
 | Tool | Scope | What it does |
 |------|-------|--------------|
@@ -153,7 +159,7 @@ Tools exposed by `tools/list` (source of truth: `src/lib/mcp/tools.ts`):
 
 Resources and prompt (listed only with `toolset=expert`; the default director toolset returns empty lists): besides tools, the server exposes two read-only resources (`eimu://harness/guide`, `eimu://harness/delivery-contracts`) and one prompt (`eimu-harness`, optional `task` argument) for the generation-quality harness; `initialize` advertises `capabilities: { tools, resources, prompts }`. Resources and prompts are pulled on demand by the user/client — they are not auto-injected as a system prompt.
 
-Product: Vibe Directing / Cursor of video. Default MCP tools/list is director-only (`eimu_direct`, `eimu_job`, session read/abort). Expand atoms with `?toolset=expert`. Finished film is the delivery bar — do not claim “no film export”. `run_agent` remains available but deprecated. It shares the same orchestrator and account settings (including `beast_mode`) as the web AI assistant; `run_agent` really consumes account quota and may trigger billed generation.
+Product: Vibe Directing / Cursor of video. Default MCP `tools/list` is director-only with 5 tools (`eimu_direct`, `eimu_job`, `list_agent_sessions`, `get_agent_session`, `abort_agent_session`). Expand all 27 expert tools with `?toolset=expert` or header `X-Eimu-Toolset: expert`. Finished film is the delivery bar — do not claim “no film export”. `run_agent` remains available but deprecated. It shares the same orchestrator and account settings (including `beast_mode`) as the web AI assistant; `run_agent` really consumes account quota and may trigger billed generation.
 
 Recommended agent flow (default director toolset): `eimu_direct` (mode=quote first, then a real run with `budget_cap` or `confirm=true`) → poll `eimu_job` (get/wait ≤45s; never resubmit) → deliver `artifacts` (film/storyboard/brief/bible/keyframes/stills/audio); terminal results also carry `generated_media` (every successful generation with public URLs).
 Expert atom flow (`?toolset=expert` only, for debugging): `get_quota` → `list_models` → `generate_image` / `generate_video` / `tts` → `get_result`.

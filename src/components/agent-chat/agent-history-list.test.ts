@@ -250,44 +250,12 @@ function portalCallRegion(src: string): string {
   return src.slice(at);
 }
 
-test("窄屏抽屉 portal 结构：scrim 是 portal 子节点、容器为 document.body、ref 挂 scrim（结构断言）", () => {
-  const region = portalCallRegion(surfaceSrc);
-  assert.ok(region.length > 0, "必须存在 createPortal 调用");
-  // 第一个参数＝带 agent-param-scrim 与 historyDrawerRef 的 div（抽屉不在卡片子树内）。
-  assert.match(region, /className="agent-param-scrim"/);
-  assert.match(region, /ref=\{historyDrawerRef\}/);
-  // 第二个参数＝document.body：抽屉挂到 body 直下，不再受卡片 backdrop-filter 的
-  // containing block 影响（否则 scrim 会被缩成卡片大小，非全屏）。
-  assert.match(region, /,\s*document\.body,?\s*\)\s*$/);
-  // portal 出去的抽屉不含 lg-sheet（半透）——材质改 agent-pop，字不叠字。
-  assert.match(region, /agent-param-drawer agent-pop/);
-  assert.doesNotMatch(region, /lg-sheet/);
-});
-
-test("窄屏抽屉放行逻辑：outside-click 同时认 historyRef 与 portal 的 historyDrawerRef（结构断言）", () => {
-  // 抽屉 portal 后不在 historyRef 子树内，必须以第二个 ref 放行抽屉内点击，
-  // 否则点搜索框／点列都会被当成「点外面」而收掉（本刀必须一起改的连带项）。
-  assert.match(
-    surfaceSrc,
-    /isInsideHistorySurface\(historyRef\.current, historyDrawerRef\.current, ev\.target as Node\)/,
-  );
-  // 纯函数本体就在 surface 内，两 ref 任一命中即算「里面」。
-  assert.match(surfaceSrc, /export function isInsideHistorySurface\(/);
-  assert.match(surfaceSrc, /return Boolean\(anchor\?\.contains\(target\) \|\| drawer\?\.contains\(target\)\)/);
-  // SSR 安全守：document 未定义时不渲染 portal。
-  assert.match(surfaceSrc, /typeof document !== "undefined" &&/);
-});
+// （窄屏历史抽屉与其 portal／放行断言已随 2026-11-25 资料库改造删除：历史入口改为右侧玻璃面。）
 
 // ─────────────────────────── 变更探针（源码字串，只证明改动在场，不计入已验证）
 
-test("探针：工具列走廊修复与抽屉轮子在场（非行为断言）", () => {
+test("探针：工具列走廊修复在场（非行为断言）", () => {
   assert.match(surfaceSrc, /max-sm:justify-between/);
   assert.match(surfaceSrc, /flex items-center gap-0\.5 max-sm:contents/);
   assert.match(surfaceSrc, /ml-auto flex items-center gap-0\.5 max-sm:contents/);
-  assert.match(surfaceSrc, /agent-param-scrim/);
-  // 抽屉材质改 agent-pop（不透明弹层），不再用半透 lg-sheet（底下消息流的字会透上来）。
-  assert.match(surfaceSrc, /agent-param-drawer agent-pop/);
-  assert.doesNotMatch(surfaceSrc, /agent-param-drawer lg-sheet/);
-  assert.match(surfaceSrc, /agent-param-drawer-body/);
-  assert.match(surfaceSrc, /placeholder="搜索对话"/);
 });

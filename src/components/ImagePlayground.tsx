@@ -39,9 +39,10 @@ import { enhancePrompt, type StylePreset } from "@/lib/generation-core/prompt-en
 import { hasEnoughQuota } from "@/lib/accounts/new-api-client";
 import { LOCAL_TEST_MODE } from "@/lib/local-test-mode";
 import { cn } from "@/lib/utils";
-import { isStandalonePwa, createHandoffLogin } from "@/lib/accounts/github-login";
 import { PwaHandoffPanel } from "@/components/PwaHandoffPanel";
 import { PromoIntroOverlay } from "@/components/promo/PromoIntroOverlay";
+import { HomeLoginGate } from "@/components/auth/HomeLoginGate";
+import { requestLogin } from "@/components/auth/login-gate";
 import {
   PROMO_ENTRY_UNDECIDED,
   PROMO_SEEN_KEY,
@@ -78,6 +79,7 @@ import type { AgentTemplateFull } from "@/lib/agent/agent-templates-payload";
 import { fetchAgentCanvasSnapshotWithRev } from "@/lib/canvas/client";
 import { useAgentParamReflect } from "@/hooks/use-agent-param-reflect";
 import { useCreativeProjects } from "@/hooks/use-creative-projects";
+import { closeLibrary, registerLibraryCanvasOpener } from "@/lib/library/library-store";
 import { AgentQueryHandoff, type PlaygroundMode } from "@/components/image-playground/query-handoff";
 import { ImagePlaygroundFloatingOverlays } from "@/components/image-playground/floating-overlays";
 
@@ -196,7 +198,7 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
   // 保持稳定身份：否则 activeProjectId 一变，AgentChatSurface 的 onSessionChange
   // effect（[sessionId, onSessionChange]）会重跑，把「切项目」误当「开新会话」
   // 而把当前会话搬进项目。
-  const { activeProjectId, attachChat, attachCanvas, findProjectIdBySession, findProjectIdByCanvas, findChatBySession } = useCreativeProjects();
+  const { projects, activeProjectId, attachChat, attachCanvas, findProjectIdBySession, findProjectIdByCanvas, findChatBySession, loading: creativeProjectsLoading } = useCreativeProjects();
   const projectAttachRef = useRef({ activeProjectId, attachChat, findProjectIdBySession });
   projectAttachRef.current = { activeProjectId, attachChat, findProjectIdBySession };
 
@@ -280,11 +282,44 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
     void switchSessionRef.current?.(targetSessionId);
   }, [canvasHost.selectedNodeId, canvasHost.nodes, currentSessionId]);
 
+  const libraryOpenerCtxRef = useRef({ projects, currentSessionId });
+  libraryOpenerCtxRef.current = { projects, currentSessionId };
+
+  useEffect(() => {
+    registerLibraryCanvasOpener(async (projectId: string) => {
+      const { projects: currentProjects, currentSessionId: activeSessionId } = libraryOpenerCtxRef.current;
+      let matchedSessionId: string | null = null;
+      for (const project of currentProjects) {
+        const matchedChat = project.chats.find(
+          (chat) => chat.primaryCanvasId === projectId || chat.canvasIds.includes(projectId),
+        );
+        if (matchedChat?.sessionId) {
+          matchedSessionId = matchedChat.sessionId;
+          break;
+        }
+      }
+      if (matchedSessionId && matchedSessionId !== activeSessionId) {
+        await switchSessionRef.current?.(matchedSessionId);
+      }
+      setAgentTemplateDismissed(true);
+      if (canvasHostRef.current && canvasHostRef.current.activeCanvasId !== projectId) {
+        await canvasHostRef.current.openSavedCanvas(projectId);
+      }
+      setAgentTemplateDismissed(true);
+      closeLibrary();
+      return true;
+    });
+    return () => {
+      registerLibraryCanvasOpener(null);
+    };
+  }, []);
+
   // 模板库只在「画布空且无对话」的初始态出现：有任何节点/计画（模板铺过、
   // agent 建过、或历史专案恢复）或已发过消息（agentTemplateDismissed）就让位。
   const showAgentTemplateGallery =
     displayMode === "agent" &&
     !agentTemplateDismissed &&
+    !(currentSessionId && findChatBySession(currentSessionId)?.primaryCanvasId) &&
     canvasHost.nodes.length === 0 &&
     canvasHost.plans.length === 0 &&
     // agent 已下发画布操作：必须让位给 CanvasEmbed（它挂载才会执行 ops 并回执）。
@@ -348,6 +383,17 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
     let cancelled = false;
     const tryRestore = async () => {
       const host = canvasHostRef.current;
+      // Nodes do not carry canvas identity. Resolve the authoritative primary
+      // before any gateway snapshot can be restored into an initialization canvas.
+      if (!host || creativeProjectsLoading) return false;
+      const primary = findChatBySession(sid)?.primaryCanvasId;
+      if (primary) {
+        if (host.getProjectId() !== primary) await host.openSavedCanvas(primary);
+        if (cancelled) return false;
+        // A failed load leaves identity untouched. Keep the existing retry path;
+        // never make a snapshot under a temporary canvas look like the primary.
+        return canvasHostRef.current?.getProjectId() === primary;
+      }
       if (!host || host.nodes.length > 0 || host.plans.length > 0) return true;
       const pulled = await fetchAgentCanvasSnapshotWithRev(sid);
       if (cancelled || !pulled.state) return false;
@@ -367,7 +413,7 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
       cancelled = true;
       for (const t of timers) window.clearTimeout(t);
     };
-  }, [currentSessionId]);
+  }, [currentSessionId, creativeProjectsLoading, findChatBySession]);
   const [progressStartedAt, setProgressStartedAt] = useState<number>();
   const [progressDurationMs, setProgressDurationMs] = useState(NORMAL_PROGRESS_DURATION_MS);
   const [showProgress, setShowProgress] = useState(false);
@@ -415,22 +461,6 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
     };
   }, [inCanvasWorkstation]);
 
-  const redirectToGithub = useCallback(() => {
-    // PWA standalone：GitHub 登录态带不进来，改走跨浏览器交接面板。
-    if (isStandalonePwa()) {
-      void (async () => {
-        const handoff = await createHandoffLogin();
-        if (handoff) {
-          setPwaHandoffUrl(handoff.loginUrl);
-          return;
-        }
-        window.location.href = "/api/auth/github/start";
-      })();
-      return;
-    }
-    window.location.href = "/api/auth/github/start";
-  }, []);
-
   const triggerTransition = useCallback((next: PlaygroundMode) => {
     setAnimState("exit");
     setMode(next); // 按钮选中状态立即更新
@@ -456,7 +486,6 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
   const applyAgentQuery = useCallback((params: URLSearchParams) => {
     // 清 query 只消费入口，不清当前会话；空 prop 让同一深链再次到来仍可触发恢复。
     if (params.get("agent") !== "1") {
-      setInitialAgentSessionId("");
       return;
     }
     // URL 里塞进来的东西不可信，截一下长度，别让它撑爆输入区。
@@ -608,6 +637,8 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
       text,
     );
     promoPendingRef.current = stashed;
+    // 那句话已存好，弹登入小窗接住他（issue #5：未登入按任何按钮都弹窗）。
+    requestLogin({ pending: Boolean(stashed) });
   }, []);
 
   /**
@@ -723,7 +754,7 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
 
   const handlePromptSubmit = useCallback(async (rawPrompt: string) => {
     if (!LOCAL_TEST_MODE && (!isLoggedIn || !user)) {
-      redirectToGithub();
+      requestLogin();
       return;
     }
     const requiredCoins = generationCoins(selectedModels.primary, {
@@ -764,7 +795,7 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
     if (!LOCAL_TEST_MODE) {
       refresh().catch(() => {});
     }
-  }, [isLoggedIn, user, stylePreset, selectedModels, outputResolution, durationSeconds, generateAudio, aspectRatio, startGeneration, toast, refresh, referenceImages, redirectToGithub, etaDurationForModel]);
+  }, [isLoggedIn, user, stylePreset, selectedModels, outputResolution, durationSeconds, generateAudio, aspectRatio, startGeneration, toast, refresh, referenceImages, etaDurationForModel]);
 
   const usedFallback = images.some((image) =>
     image.endpointLabel === "fallback" && (image.image || image.imageUrl),
@@ -875,6 +906,8 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
                   inCanvasWorkstation={inCanvasWorkstation}
                   isLoading={isLoading}
                   canvasHost={canvasHost}
+                  sessionId={currentSessionId}
+                  projectId={activeProjectId}
                   {...(showAgentTemplateGallery ? { overlayContent: <AgentTemplateCarousel templates={AGENT_TEMPLATES} onUseTemplate={handleUseAgentTemplate} /> } : {})}
                   /* 项目侧栏（P0-W2）：点顶栏「项目」钮＝同一槽位换内容（桌面）或推入
                      抽屉（手机）。onPickChat 走既有 switchSessionRef 真切会话；
@@ -900,7 +933,7 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
                     isLoading={isLoading}
                     onCancelGenerate={handleCancelGenerate}
                     isLoggedIn={LOCAL_TEST_MODE ? true : isLoggedIn}
-                    onNeedLogin={redirectToGithub}
+                    onNeedLogin={() => requestLogin()}
                     suggestions={initialSuggestions}
                     stylePreset={stylePreset}
                     onStyleChange={setStylePreset}
@@ -977,6 +1010,14 @@ const [pixaiResultUrl, setPixaiResultUrl] = useState<string | null>(null);
             <FaqSection />
           </div>
 
+
+      {!LOCAL_TEST_MODE && (
+        <HomeLoginGate
+          isLoggedIn={isLoggedIn}
+          authLoading={authLoading}
+          onDismiss={handlePromoLoginDismiss}
+        />
+      )}
 
       <ImagePlaygroundFloatingOverlays P={{ pwaHandoffUrl, refresh, setPwaHandoffUrl, promoOpen, handlePromoTrial, handlePromoDismiss, isLoggedIn, handlePromoLoginDismiss, welcomeGiftOpen, welcomeGift, handleWelcomeGiftStart, handleWelcomeGiftSeen, showProgress, isLoading, failedProviders, renderState }} />
     </>

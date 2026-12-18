@@ -111,9 +111,14 @@ export const REGISTRY_CHANNELS: RegistryChannel[] = [
     sitePriority: 0,
     chatImageModels: [],
     adapterType: "openai_video",
+    // 2026-11-29：v6k 下线 `SD2.5`（/v1/models 已无此名）。按「15 秒一条」的真实成本重选：
+    // 站内货源有按秒（video_seconds）与按条（video_count，价与时长无关）两种计费，价 = USD × 7.3，
+    // 以 15 秒/条比价最低的是 dola 系（9图/720P/5-15秒）：dola2.0 ¥0.80/条、dola2.5 ¥1.00/条
+    // （按秒最便宜的 私2.5-720 也要 ¥3.75/15s、TT2.0 ¥3.45/15s）。两者 2026-11-29 真单 15s 720p 出片实测通过。
+    // 480p 无 dola 货源，不认领（480p 路由退回 xiaoyxiao/gway）。dola 要求显式 resolution=720p。
     claims: [
-      { modelId: "seedance-2.5-720p", supplierModelId: "SD2.5", kinds: ["video_generate"], unitPriceCnyPerSecond: { "480p": 0.17, "720p": 0.25 }, resolutions: ["720p"], priceSource: "GET https://www.v6k.top/api/pricing 2026-11-21 (SD2.5 tiered_expr per video_seconds: 480p 0.023287671233 USD/s, 720p 0.034246575342 USD/s; 站点描述 480-0.17/720-0.25 ¥/s)" },
-      { modelId: "seedance-2.5-480p", supplierModelId: "SD2.5", kinds: ["video_generate"], unitPriceCnyPerSecond: { "480p": 0.17, "720p": 0.25 }, resolutions: ["480p"], priceSource: "GET https://www.v6k.top/api/pricing 2026-11-21 (SD2.5 tiered_expr per video_seconds: 480p 0.023287671233 USD/s, 720p 0.034246575342 USD/s; 站点描述 480-0.17/720-0.25 ¥/s)" },
+      { modelId: "seedance-2.5-720p", supplierModelId: "dola2.5", kinds: ["video_generate"], unitPriceCny: 1.0, resolutions: ["720p"], priceSource: "GET https://www.v6k.top/api/pricing 2026-11-29 (tiered_expr video_count 0.13698630137 USD/条 x7.3, dola2.5 稳定私人池)" },
+      { modelId: "seedance-2.0", supplierModelId: "dola2.0", kinds: ["video_generate"], unitPriceCny: 0.8, resolutions: ["720p"], priceSource: "GET https://www.v6k.top/api/pricing 2026-11-29 (tiered_expr video_count 0.109589041096 USD/条 x7.3, dola2.0)" },
     ],
   },
 

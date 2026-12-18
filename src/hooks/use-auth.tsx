@@ -5,7 +5,7 @@ import type { NewApiUser } from "@/lib/accounts/new-api-client";
 import { getStoredToken, getStoredUser, clearStoredToken, setStoredToken, syncStoredAuthFromCookie } from "@/lib/accounts/new-api-client";
 import { fetchMe, logout as doLogout } from "@/lib/accounts/auth-client";
 import type { WelcomeGiftModal } from "@/lib/billing/welcome-gift-modal";
-import { LOCAL_TEST_MODE } from "@/lib/local-test-mode";
+import { LOCAL_TEST_MODE, LOCAL_TEST_USER_ID } from "@/lib/local-test-mode";
 import { bindCreativeProjectsAuth } from "@/hooks/use-creative-projects";
 
 interface AuthState {
@@ -29,7 +29,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 const LOCAL_TEST_AUTH_USER: NewApiUser = {
-  id: 0,
+  id: LOCAL_TEST_USER_ID,
   username: "local-test",
   display_name: "Local Test",
   email: "local@test",
@@ -51,6 +51,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     // 「local-test-token」字面量因而不进产物（红队 2026-10-05 要求）；
     // 本机 dev（NODE_ENV=development）行为不变。
     if (process.env.NODE_ENV !== "production" && localTestMode) {
+      setStoredToken("local-test-token", LOCAL_TEST_AUTH_USER);
       setUser(LOCAL_TEST_AUTH_USER);
       setToken("local-test-token");
       setIsLoading(false);

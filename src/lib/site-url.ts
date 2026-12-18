@@ -3,10 +3,15 @@
  *
  * 优先级：
  *   1. NEXT_PUBLIC_SITE_URL / SITE_URL 环境变数
- *   2. 硬编码 fallback https://eimu.dev
+ *   2. 硬编码 fallback https://www.eimu.dev
  */
 
-const FALLBACK_URL = "https://eimu.dev";
+// 页面主域名必须与边缘实际直出 200 的域名一致：nginx 把 eimu.dev 的页面 GET 301 到 www，
+// canonical／sitemap 若写 apex，GSC 整批判「Page with redirect」（2026-12-03，242 页）。
+const FALLBACK_URL = "https://www.eimu.dev";
+
+/** 机器接口（B 端 /v1、MCP、OAuth 资源标识）对外仍是 apex，nginx 对这些路径直出不转址。 */
+export const API_ORIGIN = "https://eimu.dev";
 
 export function getSiteUrlFromEnv(): string {
   const candidate = (process.env.NEXT_PUBLIC_SITE_URL ?? process.env.SITE_URL ?? FALLBACK_URL).replace(/\/+$/, "");

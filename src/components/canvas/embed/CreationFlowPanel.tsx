@@ -97,6 +97,8 @@ export interface CreationFlowPanelProps {
   onVoiceoverConfirm?: () => void;
   /** 关闭面板（点标题列关闭钮）。 */
   onClose: () => void;
+  /** 内嵌进资料库（作品详情里的「制作进度」区）：去掉浮层定位与关闭钮。 */
+  embedded?: boolean;
 }
 
 function Chip({ children }: { children: React.ReactNode }) {
@@ -118,6 +120,7 @@ export function CreationFlowPanel({
   voiceover,
   onVoiceoverConfirm,
   onClose,
+  embedded = false,
 }: CreationFlowPanelProps) {
   const { projectTypeLabel, currentStep, episodeCount, finishedCount, episodes, storyboard } = summary;
   const configured = Boolean(projectTypeLabel || currentStep || episodeCount > 0);
@@ -126,14 +129,22 @@ export function CreationFlowPanel({
   return (
     <div
       data-canvas-interactive
-      role="dialog"
+      role={embedded ? "region" : "dialog"}
       aria-label="作品与剧集"
-      className="ce-embed-leftpop lg-sheet pointer-events-auto absolute z-20 w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-ios-2xl"
-      style={{
-        left: "calc(0.75rem + env(safe-area-inset-left, 0px))",
-        top: "calc(3.5rem + env(safe-area-inset-top, 0px))",
-        maxHeight: "min(64dvh, 420px)",
-      }}
+      className={
+        embedded
+          ? "overflow-hidden rounded-[14px] bg-black/[0.04]"
+          : "ce-embed-leftpop lg-sheet pointer-events-auto absolute z-20 w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-ios-2xl"
+      }
+      style={
+        embedded
+          ? undefined
+          : {
+              left: "calc(0.75rem + env(safe-area-inset-left, 0px))",
+              top: "calc(3.5rem + env(safe-area-inset-top, 0px))",
+              maxHeight: "min(64dvh, 420px)",
+            }
+      }
     >
       <div className="flex items-start justify-between gap-2 border-b px-3 py-2.5">
         <div className="min-w-0">
@@ -142,6 +153,7 @@ export function CreationFlowPanel({
             作品类型 · 流程进度 · 分集清单（AI 助理可直接写入）
           </p>
         </div>
+        {embedded ? null : (
         <button
           type="button"
           onClick={onClose}
@@ -150,6 +162,7 @@ export function CreationFlowPanel({
         >
           ✕
         </button>
+        )}
       </div>
 
       {/* 下一步（一步一跳）：同一时刻只渲染一个，且排在面板内容最前＝打开就看到。

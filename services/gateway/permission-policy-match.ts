@@ -78,6 +78,7 @@ export const PLAN_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(
     "quota",
     "memory_recall",
     "chat_history_search",
+    "asset_inspect_context",
     "user_memory_recall",
     "asset_search",
     "asset_get",

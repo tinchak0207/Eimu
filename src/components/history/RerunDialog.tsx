@@ -16,7 +16,7 @@ import { createPortal } from "react-dom";
 import { Coins, Layers, SlidersHorizontal, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getStoredToken, getStoredUser } from "@/lib/accounts/new-api-client";
-import { GENERATION_TRACE_ID_HEADER, newGenerationTraceId } from "@/lib/generation-core/generation-request-headers";
+import { submitLibraryHistoryReruns } from "@/lib/library/history-rerun-submit";
 import { formatModelLabel, coinsFromQuota, primaryModelId } from "@/lib/media/history-types";
 import type { HistoryEntry } from "@/lib/media/history-types";
 import { extractPromptSection } from "@/lib/agent/workflow-recall";
@@ -160,41 +160,11 @@ export function RerunDialog({ entry, mode, onClose, onDone }: RerunDialogProps) 
     setSubmitting(true);
     setError(null);
 
-    let submitted = 0;
-    let failure: string | null = null;
     const keyBase = `${entry.id}-${Date.now().toString(36)}`;
-    for (let i = 0; i < count; i += 1) {
-      try {
-        const response = await fetch("/api/generation-jobs", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(user?.id ? { "x-user-id": String(user.id) } : {}),
-            "Content-Type": "application/json",
-            "Idempotency-Key": `rerun-${keyBase}-${i}`,
-            [GENERATION_TRACE_ID_HEADER]: newGenerationTraceId(),
-          },
-          body: JSON.stringify({
-            prompt: plan.prompt,
-            modelId: plan.modelId,
-            qualityMode: plan.qualityMode,
-            aspectRatio: plan.aspectRatio,
-            outputResolution: plan.outputResolution,
-            ...(plan.workflow ? { workflow: plan.workflow } : {}),
-            ...(plan.retryOfTaskId ? { retryOfTaskId: plan.retryOfTaskId } : {}),
-          }),
-        });
-        const payload = await response.json().catch(() => ({}) as { success?: boolean; error?: string; code?: string });
-        if (!response.ok || payload.success !== true) {
-          failure = failureMessage(payload.code, payload.error, submitted);
-          break;
-        }
-        submitted += 1;
-      } catch {
-        failure = `网络中断，已提交 ${submitted} 个任务后停止`;
-        break;
-      }
-    }
+    const receipts = await submitLibraryHistoryReruns({ plan, count, operationId: keyBase, headers: { Authorization: `Bearer ${token}`, ...(user?.id != null ? { "x-user-id": String(user.id) } : {}) }, stillAuthorized: () => getStoredUser()?.id === user?.id });
+    const submitted = receipts.filter((receipt) => receipt.status === "accepted").length;
+    const stopped = receipts.find((receipt) => receipt.status !== "accepted");
+    const failure = stopped ? failureMessage(stopped.code, stopped.error, submitted) : null;
 
     setSubmitting(false);
     if (submitted > 0) {

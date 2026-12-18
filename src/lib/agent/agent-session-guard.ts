@@ -12,7 +12,8 @@ import { NextRequest } from "next/server";
 import { agentGatewayEnabled } from "./agent-gateway";
 import { requireVerifiedUser } from "../accounts/server-user";
 import { AgentKeyConfigError, getOrCreateAgentKeyForUser } from "./agent-user-key";
-import { shouldBypassAuthForLocalTest } from "../local-test-mode";
+import { shouldBypassAuthForLocalTest, LOCAL_TEST_USER_ID } from "../local-test-mode";
+import { getVerifiedLibraryIdentity } from "@/lib/library/verified-request";
 
 /**
  * 会话 id / 子代理 runId 的统一白名单（S-15）：只许字母数字、`_`、`-`，长度 1-128。
@@ -44,7 +45,8 @@ export async function resolveAgentCaller(req: NextRequest): Promise<AgentCaller>
 
   // LOCAL_TEST_MODE：本机视觉重放/截图用，直接拿 B 端 key 打真实 gateway。
   // 跳过 per-user 派生（随机 key 没登记到 gateway 会被拒），且只影响本地开发。
-  if (shouldBypassAuthForLocalTest(process.env)) {
+  const trustedLibraryRequest = getVerifiedLibraryIdentity(req) !== undefined;
+  if (!trustedLibraryRequest && shouldBypassAuthForLocalTest(process.env)) {
     const bizKey = process.env.IMAGE_STUDIO_BIZ_KEY?.trim();
     if (!bizKey) {
       return {
@@ -54,7 +56,7 @@ export async function resolveAgentCaller(req: NextRequest): Promise<AgentCaller>
         code: "agent_key_not_configured",
       };
     }
-    return { ok: true, userId: 0, key: bizKey };
+    return { ok: true, userId: LOCAL_TEST_USER_ID, key: bizKey };
   }
 
   // 「没送凭证」和「凭证被上游拒绝」必须分得开。
@@ -64,7 +66,7 @@ export async function resolveAgentCaller(req: NextRequest): Promise<AgentCaller>
   // 这里先自己判一次，让 401 说得出自己是哪一种。
   const authHeader = req.headers.get("authorization")?.trim();
   const idHeader = (req.headers.get("x-user-id") ?? req.headers.get("New-Api-User"))?.trim();
-  if (!authHeader || !idHeader) {
+  if (!trustedLibraryRequest && (!authHeader || !idHeader)) {
     return {
       ok: false,
       status: 401,

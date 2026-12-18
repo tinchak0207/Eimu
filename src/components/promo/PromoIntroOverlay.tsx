@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, Loader2, Play, Volume2, VolumeX } from "lucide-react";
 import { PROMO_TRIAL_PROMPT } from "./promo-gate";
 import { PromoLoginPopover } from "./PromoLoginPopover";
+import { requestLogin } from "@/components/auth/login-gate";
 import { DesktopDownloadButton } from "@/components/DesktopDownloadButton";
 
 /**
@@ -49,7 +50,7 @@ export interface PromoIntroOverlayProps {
   onLoginDismiss?: () => void;
 }
 
-const VIDEO_SRC = "/promo/eimu-promo.mp4";
+const VIDEO_SRC = "/promo/eimu-promo-v7.mp4";
 const POSTER_SRC = "/promo/eimu-promo-poster.jpg";
 const COVER_SRC = "/promo/eimu-promo-cover.jpg";
 
@@ -354,6 +355,21 @@ export function PromoIntroOverlay({
                 `container-type: size` 座标系；落在 .prompt 与 .cap 之下、不重叠。 */}
             <DesktopDownloadButton variant="hero" />
           </div>
+
+          {/* 右上角「登录」：cookie／localStorage 不慎丢失的已注册用户，跳过影片后要有
+              一个明确的登入入口（issue #5）。已登入时不显示。 */}
+          {needsLogin && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                requestLogin();
+              }}
+              className="absolute right-4 top-[max(1rem,env(safe-area-inset-top))] z-20 cursor-pointer rounded-full bg-[#141824] px-4 py-2 text-[13px] font-semibold text-white shadow-[0_4px_14px_rgba(20,24,36,0.22)] lg-transition hover:bg-[#262d42] sm:right-6 sm:top-6"
+            >
+              登录
+            </button>
+          )}
 
           {/* 两个退路固定在萤幕上（不随封面缩放跑掉）。 */}
           <div className="absolute inset-x-0 bottom-[max(1.25rem,env(safe-area-inset-bottom))] flex items-center justify-center gap-6">

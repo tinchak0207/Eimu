@@ -4,12 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Gauge,
   KeyRound,
+  Layers,
   Rocket,
   Server,
   ShieldCheck,
 } from "lucide-react";
 import { toSimplified } from "@/lib/traditional-to-simplified";
-import { CodeBlock, InlineCode, SectionTitle, Specular, Step } from "../DocsShell";
+import { CodeBlock, InlineCode, KeyCard, SectionTitle, Specular, Step } from "../DocsShell";
 
 interface OpenApiSchema {
   openapi: string;
@@ -196,6 +197,27 @@ export function DevAppendix() {
         <InlineCode>X-Request-Id</InlineCode> 头）；支持 <InlineCode>Idempotency-Key</InlineCode>（同键同体放回同一
         task，可安全重试）与 <InlineCode>callback_url</InlineCode>（终态 webhook 回调，轮询仍是兜底）。
       </p>
+
+      <section className="mt-6">
+        <SectionTitle icon={Layers}>高阶能力端点（同一把 B 端密钥）</SectionTitle>
+        <p className="mt-3 max-w-2xl text-ios-footnote leading-relaxed text-[rgba(0,0,0,0.58)]">
+          同一把 <InlineCode>sk-biz-…</InlineCode> 密钥除了标准异步接口，还可直接调用以下同步兼容、批量编排与诊断端点：
+        </p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <KeyCard icon={Server} title="OpenAI 兼容同步面（/openai/v1）">
+            面向只支持同步返回或对话流的客户端（<InlineCode>https://eimu.dev/openai/v1</InlineCode>）：图片接口同步等待出图返回；<InlineCode>chat/completions</InlineCode> 流式模式每 10 秒发送 SSE 注释保活并在出图后输出 Markdown 图片链接。
+          </KeyCard>
+          <KeyCard icon={Layers} title="批量作业与营销规格目录">
+            <InlineCode>POST /v1/batches</InlineCode> 支持一次提交混合生图/生视频批量任务并聚合查询进度；<InlineCode>GET /v1/skus</InlineCode> 公开只读营销规格目录（含输入结构、分镜结构与计价模式），支持按规格逐镜下单执行。
+          </KeyCard>
+          <KeyCard icon={ShieldCheck} title="只读健康与近 24 小时监控">
+            <InlineCode>GET /v1/model-status</InlineCode> 纯只读探测不扣费，返回各模型实时可用性、能力标注，以及近 24 小时真实任务的成功数、失败数、成功率与退款数，方便自动化调度前选路。
+          </KeyCard>
+          <KeyCard icon={KeyRound} title="角色卡解析、脱敏诊断与停排队">
+            <InlineCode>POST /api/biz/character-resolve</InlineCode> 展开提示词中的实体卡标签并附带参考图；<InlineCode>GET /api/task-diagnostic/[id]</InlineCode> 返回脱敏任务时间线与账务去向；<InlineCode>POST /api/task-cancel-queued</InlineCode> 仅停止尚未提交上游的排队任务并退款，已在跑的任务保持继续。
+          </KeyCard>
+        </div>
+      </section>
 
       {error ? (
         <section className="rounded-ios-3xl bg-[rgba(0,0,0,0.04)] p-5 text-ios-body text-[rgba(0,0,0,0.58)]">

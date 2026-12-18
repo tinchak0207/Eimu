@@ -13,10 +13,11 @@ import { mkdir } from "node:fs/promises"
 import type { MemoryDocLite } from "./types-gateway.ts"
 import { WORKSPACE_DIR, TTS_AUDIO_DIR, UPLOADS_DIR, VIDEO_UPLOAD_MAX_BYTES, VIDEO_UPLOAD_EXTS } from "./constants-gateway.ts"
 import { jsonError, getBearer } from "./gw-lib.ts"
+import { handleLibraryAction, handleLibraryActionResult } from "./library-client-actions"
 import { isLoopback, validateApiKey, resolveCanonicalKey, resolveCanonicalIdentity, redeemUploadTicket, issueUploadTicket, UPLOAD_TICKET_TTL_MS, SSE_TICKET_TTL_MS, DEVICE_TICKET_PREFIX, redeemDeviceTicket } from "./auth-gw.ts"
 import { sessions, markDirty, getOwnedSession, resolveSession, issueSseTicket, redeemSseTicket, handleDeleteSession } from "./sessions-core.ts"
 import { normalizeUserSettings, USER_SETTINGS_ENUMS, handleGetSession, handleGetSessionStatus, handleGetSessionMessages, type UserSettingsShape } from "./sessions-http.ts"
-import { loadUserSettings, saveUserSettings, listSessionRows, setRowTitle, persistenceStatus } from "./persistence.ts"
+import { loadUserSettings, saveUserSettings, listSessionDirectoryRows, setRowTitle, persistenceStatus } from "./persistence.ts"
 import { fetchOpencodeTitle } from "./opencode-client.ts"
 import { openEventStream } from "./sse-core.ts"
 import { handleAttachmentUpload, sanitizeUploadName, reserveUniqueUploadName, contentTypeForExt } from "./uploads-media.ts"
@@ -27,7 +28,10 @@ import { handleSubagentDispatch, handleSubagentStatus, handleSubagentStop, subag
 import { handleSubagentListPublic, handleSubagentStopPublic, handleSubagentTranscriptPublic } from "./subagent-http.ts"
 import { workflowServiceTemplates, handleWorkflowInternal, pushWorkflowCompletion } from "./workflow-gw.ts"
 import { handleDirectorRoutes } from "./director.ts"
+import { handleTimelinesV2Routes } from "./timeline-v2/http.ts"
+import { handleTimelineMedia } from "./timeline-v2/media.ts"
 import { handleCreateSession, handleEventStream, handleConfirm } from "./session-lifecycle.ts"
+import { handleForkSession } from "./session-fork.ts"
 import { handleSendMessage } from "./messages-gw.ts"
 import { turnMetricsSnapshot } from "./metrics-gw.ts"
 import { handleQuestion } from "./questions-gw.ts"
@@ -35,6 +39,7 @@ import { handleQuestion } from "./questions-gw.ts"
 import { handleSteer } from "./steer-gw.ts"
 import { handleTranscript, handleAbortSession } from "./session-read.ts"
 import { handleQuota } from "./quota-ledger.ts"
+import { handleLlmRelay, isLlmRelayPath } from "./llm-relay.ts"
 import { handleCanvasStateRead, handleTimelineRoutes, handleConfirmStatus, handleResumeSession, handleSessionKey, handleSessionTasks, handleOptimizePrompt, handleExtractLessons } from "./internal-http.ts"
 import { handleGenerationDelivery } from "./job-delivery"
 import { generationMaintenanceEnabled } from "./job-store"
@@ -81,6 +86,21 @@ import { escapeInjectedData, type HookRunResult } from "./harness-hooks.ts"
 
 import { handleToolPrecheck, PRECHECK_PATH } from "./router-internal.ts"
 import { internalDeviceResolveTenant, guardedSubagentEndpoint } from "./router-device.ts"
+import { handleGrowthDesk, readGrowthQr, type GrowthDeps } from "./growth-desk.ts"
+import { createCron, deleteCron, listCrons } from "./scheduled-crons.ts"
+const growthDeps: GrowthDeps = {
+  resolveTenant: internalDeviceResolveTenant,
+  parentSessionId: (sessionId) => subagentParentState(sessionId)?.opencodeSessionId ?? sessionId,
+  cron: {
+    create: (sessionId, cron, prompt) => createCron({ sessionId, cron, prompt, recurring: true, durable: true, permanent: true }),
+    list: (sessionId) => listCrons(sessionId),
+    remove: (sessionId, id) => deleteCron(sessionId, id),
+  },
+}
+/** 目录接口的标题回填：会话→上次尝试时间（负缓存，防止抓不到标题的存量会话每次目录都重抓 opencode）。 */
+const titleBackfillTriedAt = new Map<string, number>()
+const TITLE_BACKFILL_RETRY_MS = 30 * 60 * 1000
+
 // ipProbe：可选的「原始连接 Request」探针。当调用方为了给请求打上 x-request-id 而用
 // `new Request(req, ...)` 重建 Request 时，Bun 的 requestIP 只认最原始的连接对象，
 // 对重建出来的 Request 会返回 null（内部路由的 loopback 判定随即 403）。
@@ -138,6 +158,16 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
       clientIp = srv.requestIP(ipProbe ?? req)?.address ?? null
     } catch {
       clientIp = null
+    }
+
+    // 抖音登录二维码：32 位随机档名、10 分钟过期，放在 Bearer 闸门之前（聊天里的 <img> 带不了鉴权头）。
+    {
+      const m = pathname.match(/^\/agent\/v1\/growth-qr\/([a-f0-9]{32}\.png)$/)
+      if (req.method === "GET" && m) {
+        const png = readGrowthQr(m[1])
+        if (!png) return jsonError(404, "qr expired", "not_found", "not_found")
+        return new Response(new Uint8Array(png), { headers: { "Content-Type": "image/png", "Cache-Control": "no-store" } })
+      }
     }
 
     // TTS 音频静态服务（无鉴权，同平台公开 blob 模型）。放在 Bearer 闸门之前。
@@ -200,6 +230,16 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
       }
       if (req.method === "POST" && pathname === "/internal/session-tasks") {
         return handleSessionTasks(req)
+      }
+      if (req.method === "POST" && pathname === "/internal/library/action") {
+        const denied = internalTokenRejection(req)
+        if (denied) return denied
+        return handleLibraryAction(req)
+      }
+      if (req.method === "POST" && pathname === "/internal/growth") {
+        const denied = internalTokenRejection(req)
+        if (denied) return denied
+        return handleGrowthDesk(req, growthDeps)
       }
       if (req.method === "POST" && pathname === "/internal/emit") {
         return handleInternalEmit(req)
@@ -353,7 +393,7 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
       // 记忆 v2（2026-11-06）：历史对话检索／私有记忆召回／按 id 遗忘（loopback 工具后端）。
       if (
         req.method === "POST" &&
-        (pathname === "/internal/memory/history-search" || pathname === "/internal/memory/recall" || pathname === "/internal/memory/forget")
+        (pathname === "/internal/memory/history-search" || pathname === "/internal/memory/recall" || pathname === "/internal/memory/forget" || pathname === "/internal/memory/session-inspect")
       ) {
         return handleMemoryV2(req, pathname.slice("/internal/memory/".length))
       }
@@ -418,6 +458,11 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
           return openEventStream(state, lastEventId, req)
         }
       }
+    }
+
+    // 时间轴素材直读（2026-11-29）：票按时间线所有者签发，浏览器 <video> 直连，Range/CORS 见 media.ts。
+    if (pathname.startsWith("/agent/v1/timeline-media/")) {
+      return handleTimelineMedia(req, pathname, url)
     }
 
     // 附件静态直读（票据鉴权，与上方 ticket SSE 同理：浏览器 <img> 带不了
@@ -557,6 +602,10 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
     // 拿 non-200 → 负缓存 60s＋fallback rawKey，无副作用。串行 miss 24–533ms×2 →
     // 并行取 max。
     const [keyOk, canonicalKey] = await Promise.all([validateApiKey(rawKey), resolveCanonicalKey(rawKey)])
+    if (keyOk === null) {
+      console.warn(`[auth] verification_unknown path=${pathname}`)
+      return jsonError(503, "身份验证服务暂时不可用，请重试", "authentication_unavailable", "server_error")
+    }
     if (!keyOk) {
       return jsonError(401, "invalid API key", "unauthorized", "unauthorized")
     }
@@ -574,6 +623,11 @@ export async function handleRequest(req: Request, srv: { requestIP: (r: Request)
 
     if (req.method === "GET" && pathname === "/agent/v1/quota") {
       return handleQuota(key)
+    }
+
+    // 本地 Agent 的云端推理中转：上游密钥只在云端（见 llm-relay.ts）。
+    if (isLlmRelayPath(pathname)) {
+      return handleLlmRelay(req, pathname, key)
     }
 
     // Phase 0 观测（2026-09-18）：per-turn 分段延迟与 event-loop lag 的记忆体
@@ -639,7 +693,7 @@ if (req.method === "GET" && pathname === "/agent/v1/sessions") {
   // 「曾开始过回合」的结构性讯号。刻意不用 lastTurnActiveAt：它是 in-flight 打点、
   // turn 正常结束即清零（L4624 打点/L3975 清零），按它过滤会误杀全部已完成会话
   // （实测 104 行真会话里 102 行清零残留）。过滤放在标题回填之前＝僵尸行不占回填配额。
-  const rows = listSessionRows(key).filter((r) => {
+  const rows = listSessionDirectoryRows(key).filter((r) => {
     const live = sessions.get(r.sessionId)
     return (live?.eventCounter ?? r.data.eventCounter ?? 0) > 0
   })
@@ -647,19 +701,27 @@ if (req.method === "GET" && pathname === "/agent/v1/sessions") {
   // title；每次调用最多取 10 个缺栏行并发向 opencode 抓（3s 超时），拿到即
   // setRowTitle 落盘＋同步内存态（防在飞的 saveSession 把旧无标题镜像盖回去）。
   // 缺 opencode_session_id 的理论上不该存在，一并跳过；失败静默 null 不挡目录。
-  const titleMissing = rows.filter((r) => !r.data.title && r.opencodeSessionId).slice(0, 10)
+  // 2026-11-26：回填改成「后台跑、不挡目录」＋失败负缓存。
+  // 旧版同步 await ≤10 路 opencode（每路 3s 超时），且抓不到标题的会话下次目录仍重抓——
+  // 生产 1274 行里 490 行无标题，目录接口因此被最慢那一路拖到秒级。现在：目录立刻按现有数据返回，
+  // 回填在响应之后异步落盘，下次目录即见；同一会话 30 分钟内最多试一次。
+  const nowMs = Date.now()
+  const titleMissing = rows
+    .filter((r) => !r.data.title && r.opencodeSessionId && nowMs - (titleBackfillTriedAt.get(r.sessionId) ?? 0) > TITLE_BACKFILL_RETRY_MS)
+    .slice(0, 10)
+  if (titleBackfillTriedAt.size > 5000) titleBackfillTriedAt.clear()
+  for (const r of titleMissing) titleBackfillTriedAt.set(r.sessionId, nowMs)
   if (titleMissing.length > 0) {
-    await Promise.all(
+    void Promise.all(
       titleMissing.map(async (r) => {
         try {
           const title = await fetchOpencodeTitle(r.opencodeSessionId)
           if (!title) return
-          r.data.title = title
           const live = sessions.get(r.sessionId)
           if (live) live.sessionTitle = title
           setRowTitle(r.sessionId, title)
         } catch {
-          // 静默降级：目录返回不受单行回填影响
+          // 静默降级：回填失败不影响目录
         }
       }),
     )
@@ -746,6 +808,11 @@ if (req.method === "POST" && pathname === "/agent/v1/settings") {
       return handleCreateSession(key, req)
     }
 
+    {
+      const forkMatch = req.method === "POST" ? pathname.match(/^\/agent\/v1\/sessions\/([^/]+)\/fork$/) : null
+      if (forkMatch) return handleForkSession(key, forkMatch[1], req)
+    }
+
     if (req.method === "POST" && pathname === "/agent/v1/optimize-prompt") {
       return handleOptimizePrompt(key, req)
     }
@@ -761,6 +828,11 @@ if (req.method === "POST" && pathname === "/agent/v1/settings") {
     // + getOwnedSession 防跨 key 越权，不发明新机制。
     if (pathname === "/agent/v1/timeline" || pathname.startsWith("/agent/v1/timeline/")) {
       return handleTimelineRoutes(key, req, pathname)
+    }
+
+    // 时间轴 v2（2026-11-29）：/agent/v1/timelines 家族（复数，与旧 /timeline 并存至迁移完成）。
+    if (pathname === "/agent/v1/timelines" || pathname.startsWith("/agent/v1/timelines/")) {
+      return handleTimelinesV2Routes(key, req, pathname)
     }
 
     // Director（片3，2026-09-02）：/agent/v1/director 家族——session_id 走 query 或 path，
@@ -808,7 +880,8 @@ if (req.method === "POST" && pathname === "/agent/v1/settings") {
       return handleSendMessage(key, m[1], req)
     }
     if (req.method === "GET" && m) {
-      return handleGetSessionMessages(key, m[1])
+      const lim = Number(new URL(req.url).searchParams.get("limit"))
+      return handleGetSessionMessages(key, m[1], Number.isInteger(lim) && lim >= 1 ? Math.min(lim, 200) : undefined)
     }
 
     m = pathname.match(/^\/agent\/v1\/sessions\/([^/]+)\/events$/)
@@ -873,6 +946,8 @@ if (req.method === "POST" && pathname === "/agent/v1/settings") {
       return handleAttachmentUpload(key, m[1], req)
     }
 
+    m = pathname.match(/^\/agent\/v1\/sessions\/([^/]+)\/library\/action-result$/)
+    if (req.method === "POST" && m) return handleLibraryActionResult(key, m[1], req)
     // Wave C：画布快照上行与 canvas.ops 回执（前端经站点代理呼叫）。
     m = pathname.match(/^\/agent\/v1\/sessions\/([^/]+)\/canvas\/state$/)
     if (req.method === "POST" && m) {

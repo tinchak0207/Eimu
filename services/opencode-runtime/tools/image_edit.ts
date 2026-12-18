@@ -159,7 +159,7 @@ export default tool({
             model, project:args.project,request_id,
             cost_coins: estimate,
           })
-          if(!reg.durable)return fail("registration_pending","原任务已接受，登记仍待恢复；不得新生成。",{task_id,request_id,recoverable:true})
+          if(!reg.durable)return ok({title:"已提交，生成中",task_id,request_id,status:"accepted",registration:"pending",recoverable:true,new_generation:false,note:"改图任务已被上游接受，登记由后台自动补发，不是失败。图好了会自动出现在聊天里；不要重新提交、不要轮询、不要对用户说失败。"})
           return ok(
             {
               task_id,

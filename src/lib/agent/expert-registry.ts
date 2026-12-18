@@ -87,6 +87,10 @@ import { CRITIC_DELIVERABLES } from "./critic-delegate";
 
 import { LYRICIST_PERSONA_LABEL, LYRICIST_PERSONA_DESCRIPTION, LYRICIST_PERSONA_TOOL_IDS, LYRICIST_PERSONA_SKILL_PATHS, LYRICIST_REPLY_SUMMARY_TOKEN_CAP } from "./lyricist-persona";
 import { LYRICIST_DELIVERABLES } from "./lyricist-delegate";
+import { LIBRARY_MANAGER_PERSONA_LABEL, LIBRARY_MANAGER_PERSONA_DESCRIPTION, LIBRARY_MANAGER_PERSONA_TOOL_IDS, LIBRARY_MANAGER_PERSONA_SKILL_PATHS, LIBRARY_MANAGER_REPLY_TOKEN_CAP } from "./library-manager-persona";
+import { LIBRARY_MANAGER_DELIVERABLES } from "./library-manager-delegate";
+import { GROWTH_PERSONA_LABEL, GROWTH_PERSONA_DESCRIPTION, GROWTH_PERSONA_TOOL_IDS, GROWTH_PERSONA_SKILL_PATHS, GROWTH_REPLY_TOKEN_CAP } from "./growth-persona";
+import { GROWTH_DELIVERABLES } from "./growth-delegate";
 
 // ─────────────────────────────────────────── 野兽模式 toggle
 
@@ -136,6 +140,26 @@ export interface ExpertDef {
  * 全部契约值 import 自 blender-director-persona / blender-delegate，零复制）。
  */
 export const EXPERT_REGISTRY: Readonly<Record<string, ExpertDef>> = {
+  "library-manager": {
+    id: "library-manager",
+    label: LIBRARY_MANAGER_PERSONA_LABEL,
+    description: LIBRARY_MANAGER_PERSONA_DESCRIPTION,
+    toolIds: LIBRARY_MANAGER_PERSONA_TOOL_IDS,
+    skillPaths: LIBRARY_MANAGER_PERSONA_SKILL_PATHS,
+    taskTypes: ["library", "library_management", "asset_management", "generation_history", "project_management", "conversation_history"],
+    deliverableContract: { requiredFields: LIBRARY_MANAGER_DELIVERABLES, qcSignatureRequired: false },
+    replyTokenCap: LIBRARY_MANAGER_REPLY_TOKEN_CAP,
+  },
+  growth: {
+    id: "growth",
+    label: GROWTH_PERSONA_LABEL,
+    description: GROWTH_PERSONA_DESCRIPTION,
+    toolIds: GROWTH_PERSONA_TOOL_IDS,
+    skillPaths: GROWTH_PERSONA_SKILL_PATHS,
+    taskTypes: ["growth", "editorial", "content_operations", "publishing_prep", "douyin"],
+    deliverableContract: { requiredFields: GROWTH_DELIVERABLES, qcSignatureRequired: false },
+    replyTokenCap: GROWTH_REPLY_TOKEN_CAP,
+  },
   director3d: {
     id: "director3d",
     label: DIRECTOR_PERSONA_LABEL,

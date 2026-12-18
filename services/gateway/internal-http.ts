@@ -17,7 +17,7 @@ import { hashKey } from "./auth-gw"
 import { armWatchdogTimer } from "./timers-gw.ts"
 import { approvePendingCharge } from "./media-internal-routes.ts"
 import { durableSessionTasks, stableGenerationOwnerScope } from "./job-delivery"
-import { queueLegacyGenerationWake } from "./job-store"
+import { acknowledgeObservedGenerationBatch, queueLegacyGenerationWake, type GenerationReceipt } from "./job-store"
 import { waitFor, parseWaitMs } from "./internal-waiters.ts"
 // TODO(整合 Wave3): timers-gw 同波在建，armWatchdogTimer 尚未可 import，declare 占位（bun build 不查名可过）。
 
@@ -277,25 +277,45 @@ export async function handleSessionKey(req: Request): Promise<Response> {
 // 0831：本轮任务登记表端点（给工具读的权威 ID 来源）。鉴权/防呆逐字对齐 /internal/session-key：
 // 同处 /internal/ loopback 门内、同一 resolveSession 查找、同 jsonError 防呆；仅回应换成 tasks 契约。
 export async function handleSessionTasks(req: Request): Promise<Response> {
-  let body: { session_id?: string; project?: string; frame?: number }
+  let body: { session_id?: string; project?: string; frame?: number; observe?: { kind: "video" | "all"; ids?: string[] } }
   try {
-    body = (await req.json()) as { session_id?: string }
+    body = await req.json() as typeof body
   } catch {
     return jsonError(400, "invalid json body", "bad_request", "bad_request")
   }
-  const { session_id } = body
-  if (!session_id) {
+  const { session_id, observe } = body ?? {}
+  if (typeof session_id !== "string" || !session_id) {
     return jsonError(400, "session_id is required", "bad_request", "bad_request")
   }
-  const state = resolveSession(session_id) ?? subagentParentState(session_id)
-  // H11：查无会话不再回 404——工具侧（image_get_result.listTasks）以 resp.ok 判断，404 会被吞成
-  // 「回环未回应」。改回 200 + tasks:[] + session_found:false，如实区分「无会话」与「无任务」。
-  if (!state) return Response.json({ ok: true, session_found: false, tasks: [] })
-  // hydrate 重启恢复的 session 该栏可能 undefined（sessions-core 已补，这里再兜底防 500）。
+  if (observe !== undefined && (!observe || !["video", "all"].includes(observe.kind) ||
+    (observe.ids !== undefined && (!Array.isArray(observe.ids) || observe.ids.some(id => typeof id !== "string"))))) {
+    return jsonError(400, "invalid observe selector", "bad_request", "bad_request")
+  }
+  const direct = resolveSession(session_id)
+  const state = direct ?? subagentParentState(session_id)
+  // H11：查无会话仍返回 200，用 session_found 区分无会话与无任务。
+  if (!state) return Response.json({ ok: true, session_found: false, tasks: [], observation_receipts: observe ? [] : undefined })
   const tasks = new Map([...(state.sessionTasks?.values() ?? [])].map((task) => [task.task_id, task]))
-  for (const task of durableSessionTasks(session_id)) tasks.set(task.task_id, task)
-  return Response.json({ ok: true, durable: true, owner_scope: await stableGenerationOwnerScope(session_id), session_found: true, tasks: [...tasks.values()].filter((task: any) =>
-    (body.project === undefined || task.project === body.project) && (body.frame === undefined || task.frame === body.frame)) })
+  const snapshots = observe ? new Map<string, GenerationReceipt>() : undefined
+  for (const task of durableSessionTasks(session_id)) {
+    tasks.set(task.task_id, task)
+    snapshots?.set(task.task_id, task)
+  }
+  const listed = [...tasks.values()].filter((task: any) =>
+    (body.project === undefined || task.project === body.project) && (body.frame === undefined || task.frame === body.frame))
+  const owner_scope = await stableGenerationOwnerScope(session_id)
+  const response = { ok: true, durable: true, owner_scope, session_found: true, tasks: listed }
+  if (!observe || !snapshots) return Response.json(response)
+  // 非项目图片查询依赖 owner_scope 读取未完成请求，身份不可用时不能提前确认。
+  if (observe.kind === "all" && !body.project && !owner_scope) return Response.json({ ...response, observation_receipts: [] })
+
+  const ids = observe.ids && new Set(observe.ids)
+  const selected = listed.filter((task: any) => (!ids || ids.has(task.task_id)) &&
+    (observe.kind === "all" || task.kind === "video" || (Array.isArray(task.artifacts) &&
+      task.artifacts.some((a: any) => typeof a?.mimeType === "string" && a.mimeType.startsWith("video/")))))
+  const observation_receipts = acknowledgeObservedGenerationBatch(
+    selected.map(({ task_id }) => ({ task_id, snapshot: snapshots.get(task_id) })), session_id, state, !!direct)
+  return Response.json({ ...response, observation_receipts })
 }
 
 

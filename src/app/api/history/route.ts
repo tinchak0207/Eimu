@@ -22,6 +22,7 @@ import { listGenerationJobsForTenant } from "@/lib/generation-core/job-repositor
 import { generationJobHistoryEntry } from "@/lib/generation-core/generation-task-history";
 import { loadScopedLibrary } from "@/lib/media/asset-library";
 import { filterByProjectTag, MAX_ASSET_PROJECT_TAGS, projectTagIdsOverLimit } from "@/lib/media/asset-scope";
+import { isDeliverableKind } from "@/lib/media/deliverable-kind";
 
 export const runtime = "nodejs";
 export const preferredRegion = "sfo1";
@@ -57,6 +58,7 @@ function readQuery(searchParams: URLSearchParams): HistoryQuery {
   const modelId = searchParams.get("modelId")?.trim();
   const imageSize = searchParams.get("imageSize")?.trim();
   const projectId = searchParams.get("projectId")?.trim();
+  const entryKind = searchParams.get("entryKind")?.trim();
   const since = parseTimestamp(searchParams.get("since"));
   const until = parseTimestamp(searchParams.get("until"));
 
@@ -65,6 +67,7 @@ function readQuery(searchParams: URLSearchParams): HistoryQuery {
     ...(modelId ? { modelId } : {}),
     ...(imageSize ? { imageSize } : {}),
     ...(projectId ? { projectId } : {}),
+    ...(entryKind === "workflow" || isDeliverableKind(entryKind) ? { entryKind } : {}),
     ...(parseBoolean(searchParams.get("starred")) ? { starredOnly: true } : {}),
     ...(parseBoolean(searchParams.get("withImage")) ? { withImageOnly: true } : {}),
     ...(since !== undefined ? { since } : {}),

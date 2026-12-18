@@ -22,6 +22,12 @@ export const MAX_TURN_AUDIOS = 2
 export const MAX_AUDIO_BYTES = 15 * 1024 * 1024
 /** 单轮音频合计上限（bytes）。 */
 export const MAX_AUDIO_TOTAL_BYTES = 20 * 1024 * 1024
+/**
+ * 原档读入上限（bytes）。上面两个上限管的是「送进模型的内联 base64」，即转码后的体积；
+ * 无损 flac/wav 动辄 40MB+，转 mp3 128k 后只有几 MB，不能拿原档大小去拒（2026-11-27：
+ * 39.8MB 的 3 分钟 flac 被 audio_too_large 挡掉，模型没收到音频、自称听不到）。
+ */
+export const MAX_AUDIO_RAW_BYTES = 200 * 1024 * 1024
 
 export type TurnAudioPart = { type: "file"; mime: string; filename: string; url: string }
 export type SkippedAudio = { path: string; reason: string }
@@ -98,7 +104,8 @@ export async function encodeAudioFile(
     return { reason: "file_not_found" }
   }
   let mime = sniffAudioMime(bytes) ?? "" // 认不出容器＝不是确认的 wav/mp3，一律转码（ffmpeg 认得就能转）
-  if (!NATIVE_AUDIO_MIMES.has(mime)) {
+  // 原档超过内联上限的 wav/mp3 也转码（无损大 wav 转 mp3 后才进得了请求体）
+  if (!NATIVE_AUDIO_MIMES.has(mime) || bytes.length > MAX_AUDIO_BYTES) {
     const mp3 = await transcodeToMp3(real)
     if (!mp3) return { reason: "audio_transcode_failed" }
     bytes = mp3
@@ -194,12 +201,8 @@ export async function buildTurnAudioParts(opts: {
       skipped.push({ path: row.path, reason: "empty_file" })
       continue
     }
-    if (size > MAX_AUDIO_BYTES) {
+    if (size > MAX_AUDIO_RAW_BYTES) {
       skipped.push({ path: row.path, reason: "audio_too_large" })
-      continue
-    }
-    if (totalBytes + size > MAX_AUDIO_TOTAL_BYTES) {
-      skipped.push({ path: row.path, reason: "total_too_large" })
       continue
     }
     const enc = await encodeAudioFile(real, totalBytes)

@@ -3,7 +3,7 @@ import type { UseCase } from "./use-cases";
 const AUTHOR = {
   name: "Eimu 创作者工作台",
   jobTitle: "AI 图片与视频创作平台",
-  url: "https://eimu.dev",
+  url: "https://www.eimu.dev",
 };
 
 export const REDDIT_USE_CASES: UseCase[] = [

@@ -13,12 +13,13 @@
 // 为什么回 boolean：把「有无宿主」这个事实交给呼叫端决定退路，桥本身不含任何
 // 导航或产品逻辑。
 
-export type AgentSurfaceAction = "assets" | "history" | "settings" | "new-session" | "exit";
+export type AgentSurfaceAction = "assets" | "history" | "open-assets" | "open-history" | "open-generation-history" | "open-conversation" | "settings" | "new-session" | "exit";
 
 export const AGENT_SURFACE_ACTION_EVENT = "eimu:agent-surface-action";
 
 export interface AgentSurfaceActionDetail {
   action: AgentSurfaceAction;
+  params?: Record<string, unknown>;
 }
 
 /**
@@ -26,10 +27,10 @@ export interface AgentSurfaceActionDetail {
  * 回 true＝有宿主接走（事件已被 preventDefault）；false＝助理面没挂载（
  * SSR 或不在该页），呼叫端自行退回导航。
  */
-export function requestAgentSurfaceAction(action: AgentSurfaceAction): boolean {
+export function requestAgentSurfaceAction(action: AgentSurfaceAction, params?: Record<string, unknown>): boolean {
   if (typeof window === "undefined") return false;
   const event = new CustomEvent<AgentSurfaceActionDetail>(AGENT_SURFACE_ACTION_EVENT, {
-    detail: { action },
+    detail: { action, params },
     cancelable: true,
   });
   return !window.dispatchEvent(event);
@@ -40,12 +41,12 @@ export function requestAgentSurfaceAction(action: AgentSurfaceAction): boolean {
  * 让派发端知道有人接走。回传退订函式。
  */
 export function subscribeAgentSurfaceActions(
-  onAction: (action: AgentSurfaceAction) => boolean,
+  onAction: (action: AgentSurfaceAction, params?: Record<string, unknown>) => boolean,
 ): () => void {
   const handler = (event: Event): void => {
     const action = (event as CustomEvent<AgentSurfaceActionDetail>).detail?.action;
     if (!action) return;
-    if (onAction(action) && event.cancelable) event.preventDefault();
+    if (onAction(action, (event as CustomEvent<AgentSurfaceActionDetail>).detail.params) && event.cancelable) event.preventDefault();
   };
   window.addEventListener(AGENT_SURFACE_ACTION_EVENT, handler);
   return () => window.removeEventListener(AGENT_SURFACE_ACTION_EVENT, handler);

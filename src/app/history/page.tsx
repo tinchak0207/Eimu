@@ -12,7 +12,7 @@ export const metadata = {
   openGraph: {
     title: HISTORY_TITLE,
     description: HISTORY_DESCRIPTION,
-    url: "https://eimu.dev/history",
+    url: "https://www.eimu.dev/history",
   },
   twitter: {
     card: "summary_large_image",

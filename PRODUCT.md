@@ -1,4 +1,4 @@
-# Product
+# Product — Eimu
 
 <!-- impeccable:product-schema 1 -->
 
@@ -8,75 +8,83 @@ web
 
 ## Stack
 
-Next.js 15 (App Router), Tailwind CSS 3, shadcn/ui, TypeScript. 前端部署 Vercel；生成控制面在 VPS Docker（generation-worker / adobe2api / postgres）。
+Next.js 15 (App Router), Tailwind CSS 3, shadcn/ui, TypeScript. 前端与页面服务运行在生产托管栈（含 eimu.dev）；生成控制面与 Agent 网关运行在 VPS Docker（generation-worker / gateway / postgres 等）。
 
 ## Users
 
-- C 端：非技术小白（mobile-first），必须登录后才可使用。
-- B 端：企业/团队批量生产用户，买大额币（如 10 万币）靠 Agent 批量生图；走 OpenAI 相容端点（/v1/*，Bearer sk-biz-…，存于 .local/state/secrets/.env.biz-key，仅服务端）。
+- C 端：非技术创作者（mobile-first），无需学习提示词设计与分镜即可通过自然语言直接创作，必须登录后才可使用。
+- B 端：企业/团队批量生产用户，按需购买或充值额度，靠 Agent 与自动化管线批量生产；走 OpenAI 兼容端点（`/v1/*`，Bearer `sk-biz-…`，密钥仅服务端持有，参考 `.local/state/secrets/.env.biz-key`）或远程 MCP 接口。
 
 ## Product Purpose
 
-AI 图片/影片生成 SaaS（中转站）。用户「许愿」→ Agent（coding agent harness）自动拆解、生成、迭代、批量执行直到额度；专业工作台提供模型/LoRA 等高阶精确控制。成功 = 从许愿到成品图/影片的完整闭环（伫列 → 画布 → 图库 → 改图/放大/下载）。
+**Eimu**（*Cursor of video · Vibe Directing*）——「不用学提示词设计和分镜，现在你也是导演。」
+全自动多阶段创作 Agent 工作台：用户只需提出创作意图，Agent 自主完成「研究 → 策划 → 多工具执行 → 独立评审 → 返工 → 可编辑成片交付」全流程，把提示词工程、选模路由、跨镜头一致性与后期剪辑封装在后台，交付可继续局部修改的真实成品与工程。
 
 ## Positioning
 
-多供应商聚合中转（adobe2api / gpt-image-2 / PixAI 免费池 kotone 等），对外单一 OpenAI 相容面；Agent 扛参数与 LoRA，把生成变成「许愿」而不是填表。B 端提供批发额度与 API。
+Eimu 是面向创作者与生产团队的全自动导演级 AI 影像创作与可编辑工程平台。对内统一调度图像、视频、配音、3D 与剪辑工具链，以单一账本与工作流编译器消化多模型复杂度；对外提供极简自然语言工作台与 OpenAI 兼容 `/v1/*` 接口、远程 MCP 能力，让创作从「学参数、拼提示词、切软件」回归到「提出目标、审片、定稿」。
 
 ## Operating Context
 
-- 品牌 Emu（2026-08-12 定案，废弃「影像工作室」）；网站文案一律简体中文。
-- 套餐「梦之三态」：梦芽（starter）/ 梦影（popular）/ 梦虹（pro），简体勿用繁体。
-- Agent 交互：确认卡先行、执行中可继续聊、结果回流图库/改图/放大/下载；失败自愈并透明展示（opencode 模式）。
-- 现有页面：首页画布、pricing、history、status、docs、use-cases、admin、wechat-login（src/app/…）。
+- 品牌定位：**Eimu**（主口径：「不用学提示词设计和分镜，现在你也是导演。」+「Cursor of video · Vibe Directing」）；网站与客户端文案一律使用简体中文。
+- 计费与额度：采用统一账本与按次/按秒透明计价（提交预扣、成功结算、失败自动退币），覆盖轻量尝鲜、主力月度、季度高频、首充专享与企业自定义额度；定价数据由 `src/lib/billing/plans.ts`（`PLANS`）驱动，网页端、`/v1/*` API 与 MCP 共用同一本账。
+- Agent 交互：全自动多阶段执行（研究先行 → 策划 → 多工具执行 → 独立评审 → 返工 → 可编辑成片交付）；执行中支持实时补充引导，对话历史、作品/生成记录与星标资产收敛至统一「资料库」入口，后台 Agent 已可控制的参数不再保留冗余前端手动控制表单；失败自愈并透明展示。
+- 现有核心页面：首页画布工作台（`/`）、作品与生成记录（`/works`、`/history`）、定价与充值（`/pricing`）、系统状态（`/status`）、使用文档（`/docs`）、案例展示（`/use-cases`）、管理后台（`/admin`）、微信登录（`/wechat-login`）等（`src/app/…`）。
 
 ## Capabilities and Constraints
 
-- 能力：文生图、图生图（/v1/images/edits）、扩图（/v1/upscale）、生影片；批量愿望（用户说 5000 张就生到额度为止）；B 端 OpenAI 相容 API；Agent 免费池（PixAI kotone）。
-- 约束：无 dark mode 预设；UI 禁用 emoji 图示；新组件禁用旧 paper-card / zen-dock / ink-wash 类别（仅 legacy 别名，勿新增）；金钥不得暴露浏览器；hover 不得造成 layout shift。
+- 核心能力：全自动多阶段创作 Agent、文生图/图生图（`/v1/images/edits`）/扩图（`/v1/upscale`）/视频生成与续拍、角色锁定与跨镜头一致性、配音与后期剪辑组装、可编辑时间线工程、批量创作执行、B 端 OpenAI 兼容 `/v1/*` API 与远程 MCP 接入。
+- 产品与安全底线：无默认 dark mode；UI 严禁使用 emoji 图标；新组件禁止使用或新增旧 `paper-card` / `zen-dock` / `ink-wash` 类名（仅保留历史兼容别名）；服务端密钥严禁暴露到浏览器端；hover 交互不得造成 layout shift。
 
 ## Brand Commitments
 
-- 名称：Emu（manifest「Emu — AI 创作」，short_name「Emu」；站点文案简体中文）。
-- Logo：Cursive 大写 E，由微缩景物/角色/动物填充（Liquid Glass 色系），Firefly 生成；已落地 /icon.png、favicon.ico、apple-icon.png、public/icon-512.png。
-- 套餐命名：梦芽 / 梦影 / 梦虹（2026-08-12 追加，PricingClient 由 PLANS.map 动态渲染）。
+- 名称与元数据：**Eimu**（`src/app/manifest.ts` 中 `short_name` 为 `Eimu`，`name` 与对外介绍以 `src/lib/site-copy.ts` 为单一真源；站点文案严格简体中文）。
+- Logo：手写体大写 E 标识（Liquid Glass 色系），已落地 `/icon.png`、`favicon.ico`、`apple-icon.png`、`public/icon-512.png`。
+- 定价方案：由 `src/lib/billing/plans.ts`（`PLANS`）与账本计价目录动态渲染，确保展示与扣费完全同源。
 
 ## Evidence on Hand
 
-- docs/design-system/MASTER.md：设计系统总纲（Liquid Glass 材料、色板、字级、间距、反模式）——视觉权威。
-- tailwind.config.ts：iOS 26 token（ios.* 系统色、Dynamic Type 字级、continuous radius、spring easing、lg-appear/dismiss/shimmer）。
-- src/app/globals.css：lg-* 材料类别与 CSS 变数（--lg-blur / --lg-saturate / --lg-brightness…）及 legacy 别名。
-- 记忆档：2026-08-08-agent-frontend-design-rules.md（Agent 交互决策）、2026-08-12-rebrand-emu.md（品牌与套餐）。
+- `docs/design-system/MASTER.md`：设计系统总纲（Liquid Glass 材料、色板、字级、间距、反模式）——视觉权威。
+- `DESIGN.md`：Eimu Liquid Glass 设计语言与组件规范。
+- `tailwind.config.ts`：iOS 26 token（`ios.*` 系统色、Dynamic Type 字级、continuous radius、spring easing、`lg-appear`/`dismiss`/`shimmer`）。
+- `src/app/globals.css`：`lg-*` 材料类别与 CSS 变量（`--lg-blur` / `--lg-saturate` / `--lg-brightness` 等）及 legacy 别名。
+- `src/lib/site-copy.ts` 与 `src/app/manifest.ts`：站点对外口径与 PWA 元数据单一真源。
+- 核心产品裁定记忆：`2026-11-04-brand-slogan-authority-main-readme-h09.md`（Eimu 品牌与主标语权威）、`2026-11-25-library-merge-precise-control-removed-1125.md`（资料库收口与删除手动精确控制）、`2026-08-08-agent-frontend-design-rules.md`（Agent 交互决策）。
 
 ## Product Principles
 
-1. 许愿式体验：用户给愿望，Agent 扛参数/拆解/迭代；确认卡是 Agent 的翻译结果，不是用户作业。
-2. 闭环优先：生成 → 可见结果 → 可改/放大/下载 → 可重用，不让用户在伫列/画布/图库/历史间流浪。
-3. 批量是真实场景：B 端买额度就是来批量生产，批量与额度上限必须诚实兑现。
-4. 品质一致：所有 UI 遵循 Liquid Glass 设计系统（见 DESIGN.md / MASTER.md），禁止绕过设计系统凭空发挥。
-5. UI 宣称必须匹配真实能力：不把纯 prompt 拼接标成区域编辑、不展示虚假百分比、不宣称不存在的上游路径。
+1. 导演式自然语言创作：用户只需表达意图，Agent 自主完成研究、策划、参数选型、多工具执行与独立评审返工。
+2. 全链路闭环：从构思、生成、画布工程、成片输出到星标入库与局部改稿，始终在同一资产世界观内流转，不让用户在不同孤岛页面间往返流浪。
+3. 批量与账目诚实：B 端批量生产与额度上限必须严格兑现，提交预扣、成功结算、失败退币账实一致。
+4. 品质一致：所有 UI 严格遵循 Liquid Glass 设计系统（见 `DESIGN.md` / `docs/design-system/MASTER.md`），禁止绕过设计系统凭空发挥。
+5. UI 宣称必须匹配真实能力：不把纯 prompt 拼接标成区域编辑、不展示虚假百分比或伪进度、不宣称不存在的上游路径。
 
 ## Accessibility & Inclusion
 
-- 目标用户含非技术小白：文案直白、单一入口、错误可自愈可解释。
-- Focus ring 常驻可见（--ring token）；可读性优先，不因美观缩小文字/目标/预览。
+- 目标用户含非技术创作者：文案直白无黑话、单一入口、错误可自愈可解释。
+- Focus ring 常驻可见（`--ring` token）；可读性优先，不因视觉紧凑缩小文字、点击目标或预览画面。
 
-## Product Decision Doctrine
+## Product Decision Doctrine — Eimu 产品与交互决策公理
 
-<!-- 2026-08-29 自 AGENTS.md 移入（减常驻 token 负担）；产品工作时按需读取本节 -->
+### 核心产品公理（最高优先级）
 
-- Start from friction observed in the real creation workflow, not from a generic feature inventory. Name the affected user, task stage, blocked outcome, and observable evidence before proposing work.
-- Treat the professional workspace as a task-state machine. Allocate attention and screen space according to whether the user is preparing, generating, reviewing, or reusing an asset; do not keep every panel equally prominent at all times.
-- Readability, comprehension, and reliable operation outrank fitting everything into one viewport. Preserve visual quality, but never use beauty or zero-scroll as a reason to shrink text, targets, previews, or feedback below comfortable use.
-- Remove duplicate mental models before adding another surface. If two modules transform substantially the same fields, merge them behind one authoritative entry and preserve undo rather than teaching two names for one action.
-- UI claims must match real capability. Do not label plain prompt concatenation as regional editing, expose decorative percentages as real control, or imply an upstream/model path is available without generation evidence.
-- Prefer closed loops over isolated features: an action should lead to a visible result, a recoverable state, and the next reuse action without making the user hunt across queue, canvas, gallery, and history.
-- Convert repeated manual intervention into an interface or state transition only after the decision is stable. Automate deterministic work; keep ambiguous visual judgment with the user when they explicitly own final acceptance.
-- Search for and extend the existing owner of state, persistence, billing, model capability, or UI responsibility. Do not create a second queue, history store, capability catalog, or task system without an explicit migration plan.
-- Rank product work by expected movement of the user outcome per unit of time, implementation risk, operational risk, and future reuse. Feature count and architectural novelty are not value.
-- State important beliefs as `FACT`, `INFERENCE`, or `HYPOTHESIS`. Each accepted issue must name the dominant bottleneck, smallest useful intervention, acceptance evidence, and what remains out of scope.
-- Verification depth is a product decision. Use expected-pass contract tests, type checks, and production builds by default; add browser automation only when its result can change a decision. If the user takes over visual acceptance, report it as pending and stop after the agreed deploy boundary.
-- When implementation is requested and expected-pass gates succeed, Image Studio changes default to production deployment unless the user explicitly limits the task to research, planning, documentation, or local-only work.
+1. **公理 1 · 空间主权与零跳转**：工作台以「底层主舞台保活 + 原地玻璃工作面/抽屉」动态让渡空间；禁止把高频操作拆成整页跳转打断心流；绝不靠系统猜测强行抢屏，归位靠明确 Toggle/Esc/任务发送完成，后台新产出仅轻量脉冲提示。
+2. **公理 2 · 动作嫁接原语，能合不拆、能删不留**：新能力优先嫁接到用户已有高频动作入口（如输入框 `+` 号承载本机文件与创作资产），不造第二套平行界面；只要 Agent 能通过对话或工具控制的参数、精确控制表单或切换开关，直接删除前端手动 UI。
+3. **公理 3 · Thin UI × Deep Entity（极简表面，全知实体）**：前台只露出最轻的可识别实体（缩略图附件胶囊、短链接、单钮），严禁把长提示词、前情摘要、参数表格或模式开关摊在用户脸上；所有参数、血缘和原会话上下文由实体指针承载，交由后台 Agent 主动调工具查询。
+4. **公理 4 · 守住最小审美/质检门槛，只砍机械摩擦**：不为了少点一次而抹除区分垃圾与成品的语义关卡（例如「生成历史」存全量试错，「星标」是进入「资产」成品库的最小必要门槛；创作前的「前人研究」与产出后的「独立评审」不可省）；真正要清零的是填表、搬 ID、参数选型与排版这类机械摩擦。
+5. **公理 5 · 同一资产世界观**：对话、生成产物、画布工程、多镜头作品、角色卡同属一套连续的资产与创作上下文体系，先统一底层对象与继承语义，禁止做成割裂的孤岛页面。
+6. **公理 6 · 乔布斯之眼与「无」即设计**：功能保留和对外宣称只留下真正拉开差距的护城河，与用户不知道就会用错的使用须知；主动拒绝传统多轨时间轴软件全家桶、模板市集、看板娘人物立绘和多余徽标。
+7. **公理 7 · 表达即产品边界**：宣传数字必须拧到用户省时间/免踩坑/不亏钱的人性神经上（严禁自嗨工程指标）；分析结论必须翻译成语义判断而非只交数据表；UI 与文档宣称必须有可查证的代码/真实产出证据，不留虚假进度或伪控制。
+
+### 执行与工程决策准则
+
+8. **从真实创作阻塞出发**：动工前必须基于真实创作流程中观察到的阻塞，明确受影响用户、任务阶段、受阻结果与可观测证据，禁止从抽象功能清单出发堆砌需求。
+9. **工作台即任务状态机**：按用户处于准备、执行、审阅或复用阶段动态分配视觉注意力与屏幕空间，不让所有面板在所有时刻保持同等显著度。
+10. **可读性与可操作性高于单屏硬塞**：保留视觉品质的同时，绝不以美观或「零滚动」为由把正文、操作热区、预览画面或反馈压缩到难以舒适使用的尺度。
+11. **消除重复心智模型，不新建平行系统**：新增状态、持久化、计费、模型能力或 UI 职责前，必须查找并扩展既有权威归属，不另建第二套队列、历史存储、能力目录或任务系统；两个模块若实质变换相同字段，应收拢为单一入口并保留撤销能力。
+12. **闭环优先与确定性自动化**：每个核心操作都要导向可见结果、可恢复状态与下一步复用动作；仅在决策稳定后将重复手工操作固化为自动状态迁移，把明确归属用户的最终审美判断留给用户。
+13. **按用户终局收益排序并严格标注证据**：优先级按单位时间对用户结果的推进度、实现与运维风险及未来复用性排序（功能数量与架构新奇本身不是价值）；关键判断必须明确标注 `FACT`、`INFERENCE` 或 `HYPOTHESIS`，并说明主导瓶颈、最小有效干预、验收证据与边界之外的范围。
+14. **真实用户路径与生产交付判准**：以类型检查、生产构建、换手对抗验证与真实用户路径端到端实测（含浏览器实拍与真实对话产物）作为验收依据；当实现需求完成且真实路径验收通过时，默认推进至生产发布（除非任务明确限定为调研、规划、文档或纯本地工作）。
 
 ## Decision Record: 可编辑工程（2026-10-02 立，FotorCut 对称差实测后）
 

@@ -112,6 +112,9 @@ export const PAID_VIDEO_MODEL_WHITELIST = [
   //（480p ¥0.17/s、720p ¥0.25/s，GET /api/pricing tiered_expr 实查），单价由 v6k 供给 claim 的
   // `unitPriceCnyPerSecond` 提供，不进兜底表；只认 480p/720p（claim 缺价档位＝拒收）。
   "SD2.5",
+  // 2026-11-29：v6k dola 系（按条 ¥0.80/¥1.00，单价由 v6k claim 的 unitPriceCny 提供，不进兜底表）。
+  "dola2.0",
+  "dola2.5",
   // 2026-11-23：linkii（www.linkii.tech）认领的 vidu-q3-turbo 上游 deploymentId（"603"，
   // 个人/校园配额渠道，平台侧上游成本 ¥0）；进白名单继续走 fail-closed 审
   //（约束在 720p/1080p、seconds ≤ 30），单价由 linkii 供给 claim 的 unitPriceCny: 0 提供

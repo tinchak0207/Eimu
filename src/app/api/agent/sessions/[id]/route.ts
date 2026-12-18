@@ -77,7 +77,9 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
 
   let resp: AgentGatewayResponse;
   try {
-    resp = await callAgentGateway(`/agent/v1/sessions/${id}/messages`, { method: "GET", key: caller.key });
+    const limitRaw = Number(req.nextUrl.searchParams.get("limit"));
+    const qs = Number.isInteger(limitRaw) && limitRaw >= 1 ? `?limit=${Math.min(limitRaw, 200)}` : "";
+    resp = await callAgentGateway(`/agent/v1/sessions/${id}/messages${qs}`, { method: "GET", key: caller.key });
   } catch {
     return fail(502, "Agent 网关连接失败，请稍后重试。", "agent_gateway_unreachable");
   }

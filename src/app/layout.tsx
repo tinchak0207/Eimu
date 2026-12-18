@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
-import { Analytics } from "@vercel/analytics/react";
 import AuthProvider from "@/hooks/use-auth";
 import Navbar from "@/components/Navbar";
 import PricingSync from "@/components/PricingSync";
 import PwaInstaller from "@/components/PwaInstaller";
 import AttributionCapture from "@/components/AttributionCapture";
 import Toaster from "@/components/ui/toaster";
+import LibraryClientActionHost from "@/components/agent-chat/LibraryClientActionHost";
 import { ViewerProvider } from "@/components/viewer/ViewerHost";
 import { getSiteUrlFromEnv } from "@/lib/site-url";
 import {
@@ -192,6 +192,7 @@ setTimeout(function(){heal(false)},6000);
           dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
         />
         <AuthProvider>
+          <LibraryClientActionHost />
           {/* 赏阅（Viewer）全站 Provider：任意处 useViewer().open(...) 即全屏赏阅成品。 */}
           <ViewerProvider>
           <PricingSync />
@@ -209,7 +210,6 @@ setTimeout(function(){heal(false)},6000);
           <AttributionCapture />
           </ViewerProvider>
         </AuthProvider>
-        <Analytics />
       </body>
     </html>
   );

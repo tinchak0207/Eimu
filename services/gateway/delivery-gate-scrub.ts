@@ -109,8 +109,8 @@ const SCAFFOLD_FIELD_TOKEN_STRIP_RE = new RegExp(
   "gi",
 )
 
-/** URL 段切分（URL 段原样保留——产品链接与其查询串不得被当内部赋值误删）。 */
-const VISIBLE_URL_SEGMENT_RE = /(https?:\/\/[^\s)）\]」>`"']+)/
+/** URL 段切分（URL 段原样保留——产品链接与其查询串不得被当内部赋值误删；允许路径内成对圆括号）。 */
+const VISIBLE_URL_SEGMENT_RE = /(https?:\/\/(?:[^\s()（）\]」>`"']+|\([^\s()]*\))+)/
 
 /** 只在**非 URL 段**做替换（URL 段原样返回，产品链接/文件名零误伤）。 */
 function scrubOutsideUrls(s: string, fn: (chunk: string) => string): string {
@@ -200,7 +200,7 @@ export function classifyInternalReviewPayload(s: string): ReviewClass {
 }
 
 /** 从载荷中抽取**产品** URL（回环/本机端点不算），去重保序。 */
-const PRODUCT_URL_RE = /https?:\/\/[^\s)）\]」>`"'，。；、]+/gi
+const PRODUCT_URL_RE = /https?:\/\/(?:[^\s()（）\]」>`"'，。；、]+|\([^\s()]*\))+/gi
 function extractProductUrls(s: string): string[] {
   const out: string[] = []
   for (const m of s.matchAll(PRODUCT_URL_RE)) {
@@ -274,6 +274,10 @@ function stripScaffoldFromDeliverable(s: string): string {
 // 命中句改写为产品语言、未命中句逐字不动，绝不整段掏空。
 // ─────────────────────────────────────────────────────────────────────────
 
+const GATE_MARKER_RE = /【交付闸门·[^】\n]*】\s*/g
+const NOTICE_PREFIX_RE =
+  /(?:^|(?<=\n))[ \t]*(?:我?已(?:处理|收到)[了完]?(?:(?:在途|(?:耐久)?收件箱|(?:后台|系统)(?:自动)?(?:完成)?)(?:通知|唤醒)?|(?:通知|唤醒))(?:并(?:核对|确认)(?:了)?(?:当前)?进度)?)[：:，,。\s]*/g
+
 /** 模型正文的定向改写规则（顺序敏感：具体短语先于裸词；先英文判词后中文身份）。
  *  只替换命中片段本身，前后文逐字保留——输出必须是通顺简体，不是残句。 */
 const PROSE_REWRITE_RULES: Array<[RegExp, string]> = [
@@ -285,34 +289,51 @@ const PROSE_REWRITE_RULES: Array<[RegExp, string]> = [
   [/\b(?:dispatch|派遣)\s*(?:an?\s+)?(?:independent\s+)?(?:critic|reviewer)\b/gi, "逐栏核对"],
   [/据其裁决/g, "据此"],
   // 判词族（先整短语后裸词）。
-  [/拿到\s*verdict\s*后/gi, "核对结果出来后"],
-  [/\bverdict\b/gi, "核对结果"],
-  [/\s*\bneeds?[_\s]?fix\b\s*/gi, "需修正，"],
-  [/\s*\baccepted\b\s*/gi, "通过，"],
-  [/\bissues?\b/gi, "问题"],
-  [/\bcritic\b/gi, "复核"],
+  [/拿到\s*`?verdict`?\s*后/gi, "核对结果出来后"],
+  [/`?\bverdict\b`?/gi, "核对结果"],
+  [/\s*`?\bneeds?[_\s]?fix\b`?\s*/gi, "需修正，"],
+  [/\s*`?\baccepted\b`?\s*/gi, "通过，"],
+  [/`?\bissues?\b`?/gi, "问题"],
+  [/`?\bcritic\b`?/gi, "复核"],
   // 内部身份裸词。
   [/独立审核官|独立审核|审核官|复核官|机器审核/g, "核对"],
   // 契约栏名裸形 → 产品语言（`_ - . 空格` 分隔变体一并命中）。
-  [/\bqc[\s\-_.]*signature\b/gi, "质检签名"],
-  [/\bscore[\s\-_.]*abc\b/gi, "乐谱数据"],
-  [/\bemotion[\s\-_.]*contract\b/gi, "情感契约"],
-  [/\bmelody[\s\-_.]*notation\b/gi, "乐谱记谱"],
-  [/\bduration[\s\-_.]*source\b/gi, "时长来源"],
-  [/\bprompt[\s\-_.]*used\b/gi, "提示词"],
-  [/\bqc\b/gi, "质检"],
+  [/`?\bqc[\s\-_.]*signature\b`?/gi, "质检签名"],
+  [/`?\bscore[\s\-_.]*abc\b`?/gi, "乐谱数据"],
+  [/`?\bemotion[\s\-_.]*contract\b`?/gi, "情感契约"],
+  [/`?\bmelody[\s\-_.]*notation\b`?/gi, "乐谱记谱"],
+  [/`?\bduration[\s\-_.]*source\b`?/gi, "时长来源"],
+  [/`?\bprompt[\s\-_.]*used\b`?/gi, "提示词"],
+  [/`?\bqc\b`?/gi, "质检"],
   // 架构/调度方言：模型把自己的席位、工具表、派工机制当成话讲出来时，换成不暴露内部的说法。
   // 只兜底，不是主修——真正的修法在提示词侧（见 opencode-runtime/AGENTS.md 的说话纪律）。
   [/能力断路[·・]?物理事实/gi, ""],
   [/能力断路/g, "能力范围"],
   [/唯一通路/g, "只能这样走"],
   [/物理移除|物理关闭/g, "不可用"],
-  [/\borchestrator\b/gi, "协调"],
-  [/\bsubagent_dispatch\b/gi, "派工"],
-  [/\bcanvas_apply_ops\b/gi, "画布操作"],
-  [/\bworkflow_write\b/gi, "画布写入"],
-  [/\bnew_production_line\b\s*[:：]\s*(?:false|true)/gi, ""],
-  [/\bwf_[a-z0-9_]+\b/gi, "画布流程"],
+  [/并\s*让\s*`?\borchestrator\b`?\s*(?:来)?(?=\S)/gi, "并由我"],
+  [/让\s*`?\borchestrator\b`?\s*(?:来)?(?=\S)/gi, "我来"],
+  [/由\s*`?\borchestrator\b`?\s*(?:来)?(?=\S)/gi, "由我"],
+  [/`?\borchestrator\b`?/gi, "主控"],
+  [/`?\bsubagent_dispatch\b`?/gi, "后台处理"],
+  [/`?\bsubagent_(?:status|message)\b`?/gi, "后台同步"],
+  [/`?\bsubagent\b`?/gi, "后台任务"],
+  [/`?\bfailure_class\b`?/gi, "失败原因"],
+  [/`?\bcanvas_apply_ops\b`?/gi, "调整画布"],
+  [/`?\bworkflow_write\b`?/gi, "更新流程"],
+  [/`?\bnew_production_line\b`?\s*[:：]\s*(?:false|true)/gi, ""],
+  [/`?\bwf_[a-z0-9_]+\b`?/gi, "画布流程"],
+  [/`?\bmodel_unavailable\b`?/gi, "当前通道暂不可用"],
+  [/`?\bcapacity_saturated\b`?/gi, "服务繁忙"],
+  [/`?\brate_limited\b`?/gi, "请求过于频繁"],
+  [/`?\bupstream_timeout\b`?/gi, "响应超时"],
+  [/`?\bunknown_error\b`?/gi, "未知原因"],
+  [/`?\btool_failed\b`?/gi, "这一步没做成"],
+  // 形式主义唤醒/收件箱/闸门模板前缀兜底（就地温和剥除，不整段抹除正常作品内容）。
+  [GATE_MARKER_RE, ""],
+  [/【(?:子代理(?:完成|失败|进度回报|报告阻塞|提问)|fork 完成)·系统自动唤醒】\s*/g, ""],
+  [/【(?:生成结果耐久收件箱|子代理回报队列·系统事实|fork 结果回落)】\s*/g, ""],
+  [NOTICE_PREFIX_RE, ""],
 ]
 
 /** 2026-10-27：内部运行时/闸门错误句——可继续给模型当工具回执，禁止进用户可见帧。 */
@@ -355,6 +376,42 @@ function scrubRuntimeGateErrors(s: string): string {
   return trimmed.length === 0 ? PRODUCT_RUNTIME_SOFT : trimmed
 }
 
+/** 对话正文里泄漏的内部 ID / UUID（非 URL、非代码块）：就地温和去掉，不误伤结构化帧与 URL。 */
+const PROSE_PAREN_UUID_RE =
+  /[ \t]*[（(]\s*(?:(?:task_id|subagent_id|delivery_id|run_id|job_id|request_id|id)\s*[:：=]\s*)?(?:(?:generation|wake)\s*[:：]\s*)?`?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`?\s*[）)][ \t]*/gi
+const PROSE_KV_UUID_RE =
+  /[ \t]*`?\b(?:task_id|subagent_id|delivery_id|run_id|job_id|request_id)\b`?\s*(?:[:：=]|为|是)\s*(?:(?:generation|wake)\s*[:：]\s*)?`?(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8,}\b)`?(?:[ \t]*的(?=[ \t]*[\u4e00-\u9fffa-zA-Z0-9]))?[ \t]*/gi
+const PROSE_BARE_UUID_RE =
+  /[ \t]*(?<![/\w.-])`?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`?(?![/\w.-])[ \t]*/gi
+
+function stripIdMatchesCleanly(s: string, re: RegExp): string {
+  return s.replace(re, (match, offset: number, full: string) => {
+    const left = offset > 0 ? full[offset - 1] : ""
+    const rightIdx = offset + match.length
+    const right = rightIdx < full.length ? full[rightIdx] : ""
+    const hadEdgeSpace = /^[ \t]|[ \t]$/.test(match)
+    if (hadEdgeSpace && /[a-zA-Z0-9_]/.test(left) && /[a-zA-Z0-9_\u4e00-\u9fff]/.test(right)) return " "
+    if (hadEdgeSpace && /[\u4e00-\u9fff]/.test(left) && /[a-zA-Z0-9_]/.test(right)) return " "
+    return ""
+  })
+}
+
+function stripProseLeakedIds(c: string): string {
+  let r = stripIdMatchesCleanly(c, PROSE_PAREN_UUID_RE)
+  r = stripIdMatchesCleanly(r, PROSE_KV_UUID_RE)
+  r = stripIdMatchesCleanly(r, PROSE_BARE_UUID_RE)
+  if (r === c) return c
+  r = r
+    .replace(/[（(][，,、；;\s]*[）)]/g, "")
+    .replace(/([（(])[，,、；;\s]+/g, "$1")
+    .replace(/[，,、；;\s]+([）)])/g, "$1")
+    .replace(/([，,、；;])[ \t]*\1+/g, "$1")
+    .replace(/([。！？!?])[ \t]*[，,、；;]+/g, "$1")
+    .replace(/(^|\n)[ \t]*[，,、；;]+[ \t]*/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+  return r
+}
+
 /** 单块（非代码栅栏）正文的定向清洗：删纯内部栏位行/标题行/裸栏名行，再逐条改写。
  *  无任何命中时**原样返回**（零误伤正常正文）。 */
 function scrubProseChunk(chunk: string): string {
@@ -374,6 +431,7 @@ function scrubProseChunk(chunk: string): string {
     r = r.replace(INTERNAL_PATH_RE, "内部工作区").replace(SOURCE_REF_RE, "源码")
     r = r.replace(RUN_ID_RE, "运行编号").replace(TOKEN_COUNT_RE, "用量计数")
     r = r.replace(BARE_LOOPBACK_RE, "本机地址")
+    r = stripProseLeakedIds(r)
     return r
   })
   const gated = scrubRuntimeGateErrors(rewritten)
@@ -397,10 +455,13 @@ export function scrubVisibleProse(raw: unknown): string {
 
 /**
  * 弱内部痕迹的**就地脱敏**（clean/scaffold 路径专用，不整段降级）：
- * 内部路径 / runId / 用量计数换成产品语言；UUID 与 task_id 是用户需要的生成回执，保持原样。
+ * 内部路径 / runId / 用量计数换成产品语言；子代理回执里的 UUID 与 task_id 保留给父会话与工具取件，
+ * 对话正文的泄漏 UUID/task_id 则由 scrubProseChunk 就地剥离（结构化媒体帧不受影响）。
  */
 function sanitizeWeakInternalArtifacts(s: string): string {
   return s
+    .replace(GATE_MARKER_RE, "")
+    .replace(NOTICE_PREFIX_RE, "")
     .replace(INTERNAL_PATH_RE, "内部工作区")
     .replace(RUN_ID_RE, "运行编号")
     .replace(TOKEN_COUNT_RE, "用量计数")
@@ -462,9 +523,36 @@ const MEDIA_FAILED_KIND: Record<string, UserFacingErrorKind> = {
   "audio.failed": "audio",
 }
 
+/** 2026-11-27：子代理用户可见 SSE 出口（subagent.done / subagent.delta）剥离内部路径与遥测键值。
+ *  不放进 scrubSubagentPayload，保留 wakeParent 内部读取 task_id 等信息的能力。 */
+const SUBAGENT_VISIBLE_TELEMETRY_RE =
+  /[ \t]*[`"']?\b(?:local_path|actualSupplierModelId)\b[`"']?\s*[:：=]\s*[`"']?[^\s,，。；;、）)"'`]+[`"']?[ \t]*|[ \t]*[`"']?\bdownloaded_ack\b[`"']?\s*[:：=]\s*[`"']?(?:true|false)[`"']?[ \t]*|[ \t]*[`"']?\bsha256\b[`"']?\s*[:：=]\s*[`"']?[0-9a-f]{16,}[`"']?[ \t]*/gi
+
+function scrubSubagentVisibleText(text: string): string {
+  const base = scrubSubagentPayload(text)
+  if (!base) return base
+  const withoutTelemetry = scrubOutsideUrls(base, (chunk) => {
+    let r = chunk.replace(SUBAGENT_VISIBLE_TELEMETRY_RE, "")
+    if (r !== chunk) {
+      r = r
+        .replace(/[（(][，,、；;\s]*[）)]/g, "")
+        .replace(/([（(])[，,、；;\s]+/g, "$1")
+        .replace(/[，,、；;\s]+([）)])/g, "$1")
+        .replace(/([，,、；;])[ \t]*\1+/g, "$1")
+        .replace(/([。！？!?])[ \t]*[，,、；;]+/g, "$1")
+        .replace(/(^|\n)[ \t]*[，,、；;]+[ \t]*/g, "$1")
+        .replace(/[ \t]{2,}/g, " ")
+    }
+    return r.replace(OPT_HARNESS_PATH_RE, "（内部存档）")
+  })
+  const proseClean = scrubVisibleProse(withoutTelemetry)
+  if (withoutTelemetry !== base && proseClean.trim().length === 0) return ""
+  return proseClean
+}
+
 /**
  * 用户可见 SSE 帧的单一咽喉点清洗（sse-core.emitToSession 每帧必经）。
- *  ① 子代理摘要/正文 → F10 同源判定；② 正文/状态/通知 → scrubVisibleProse；
+ *  ① 子代理摘要/正文 → F10 同源判定 + 用户可见遥测/路径/UUID 剥离；② 正文/状态/通知 → scrubVisibleProse；
  *  ③ 2026-10-30 防线 2：所有**失败帧**（session.error / tool.result ok:false /
  *     image|video|audio.failed / canvas.node.updated status=error）的可见文案一律过
  *     user-facing-error.ts 的唯一出口：空串、tool failed、上游英文、内部串 → 有原因有下一步的人话，
@@ -477,12 +565,12 @@ export function scrubVisibleFrame(name: string, data: unknown, where?: string): 
   const at = where ? `${name} ${where}` : name
   if (name === "subagent.done") {
     if (typeof d.summary !== "string") return data
-    const cleaned = scrubSubagentPayload(d.summary).replace(OPT_HARNESS_PATH_RE, "（内部存档）")
+    const cleaned = scrubSubagentVisibleText(d.summary)
     return cleaned === d.summary ? data : { ...d, summary: cleaned }
   }
   if (name === "subagent.delta") {
     if (typeof d.text !== "string") return data
-    const cleaned = scrubSubagentPayload(d.text)
+    const cleaned = scrubSubagentVisibleText(d.text)
     return cleaned === d.text ? data : { ...d, text: cleaned }
   }
   if (isUserVisibleTextFrame(name)) {

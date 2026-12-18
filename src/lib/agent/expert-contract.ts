@@ -36,6 +36,8 @@ export type ExpertId =
   | "director3d"
   | "music"
   | "lyricist"
+  | "library-manager"
+  | "growth"
   // ↓ Wave2a 五域占位（provisioned 不可路由，persona 片验证后转正）
   | "video-director"
   | "editor"
@@ -50,6 +52,8 @@ export const EXPERT_IDS = [
   "director3d",
   "music",
   "lyricist",
+  "library-manager",
+  "growth",
   "video-director",
   "editor",
   "screenwriter",

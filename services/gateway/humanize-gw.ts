@@ -96,7 +96,11 @@ export function summarizeArgs(args?: unknown): string {
   if (Object.keys(args as Record<string, unknown>).length === 0) return ""
   let s: string
   try {
-    s = JSON.stringify(args)
+    // activity（模型自述「现在在做什么」）排最前：args 被截断到 500 字时标题也不丢。
+    const rec = args as Record<string, unknown>
+    const act = typeof rec.activity === "string" ? rec.activity.trim().slice(0, 60) : ""
+    const { activity: _drop, ...rest } = rec
+    s = JSON.stringify(act ? { activity: act, ...rest } : args)
   } catch {
     s = String(args)
   }

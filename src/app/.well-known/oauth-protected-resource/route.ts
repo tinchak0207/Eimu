@@ -13,7 +13,7 @@
 //   POST /api/mcp（JSON-RPC 2.0 / Streamable HTTP），Authorization: Bearer sk-biz-…
 //   支援 initialize / tools/list / tools/call；未授权回 401 + WWW-Authenticate: Bearer。
 
-import { getSiteUrlFromEnv } from "@/lib/site-url";
+import { API_ORIGIN } from "@/lib/site-url";
 
 // scope 分组＝我方真实能力边界（对应 tools/list 的 23 个工具，见 src/lib/mcp/tools.ts），不是任何对手的命名：
 //   eimu:models:read → list_models（模型目录、端点归属与单价）
@@ -52,7 +52,7 @@ const SCOPES_SUPPORTED = [
 ];
 
 export function GET(): Response {
-  const origin = getSiteUrlFromEnv();
+  const origin = API_ORIGIN;
 
   // 刻意不返回 authorization_servers：真 AS 上线前公告只会把客户端导向 404。
   // 客户端应使用 Authorization: Bearer sk-biz-…（见 /mcp 安装说明）。

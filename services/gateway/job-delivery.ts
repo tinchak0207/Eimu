@@ -103,7 +103,7 @@ export async function handleGenerationDelivery(req: Request, route: string): Pro
       const receipt = registerGenerationReceipt({ task_id: input.task_id, parent_gw: parent.sessionId,
         producer_oc: producer, consumer_oc: consumer, kind: input.kind,
         model: input.model, cost_coins: input.cost_coins, frame: input.frame, project: input.project, request_id: input.request_id,
-        requested_count: input.requested_count || 1, size: input.size, reference_version: input.reference_version, style_version: input.style_version })
+        requested_count: input.requested_count || 1, size: input.size, reference_version: input.reference_version, style_version: input.style_version, result_source: input.result_source })
       return Response.json({ ok: true, durable: true, task_id: receipt.task_id, delivery_id: `generation:${receipt.task_id}` })
     }
     const receipt = generationReceipt(input.task_id)
@@ -136,6 +136,10 @@ export async function handleGenerationDelivery(req: Request, route: string): Pro
         const allImage = mimes.every((mime: string) => mime.startsWith("image/"))
         if (allVideo && completed.kind === "image") reclassifyGenerationKind(input.task_id, "video")
         else if (allImage && completed.kind === "video") reclassifyGenerationKind(input.task_id, "image")
+      }
+      // 同一终态的重复回调不再触发全表扫描。晚到的成功、退款或新产物仍要通知。
+      if (completed.status !== priorStatus || JSON.stringify(completed.artifacts) !== JSON.stringify(receipt.artifacts)) {
+        requestGenerationDrain(completed.task_id)
       }
       // A durable receipt is not a consumer ACK. Rendering is independently retried by the drain.
       return Response.json({ ok: true, durable: true, task_id: receipt.task_id, acknowledged: !!receipt.observed_at })
@@ -219,18 +223,44 @@ async function consumerSelfAgent(consumer: string, info: any): Promise<string | 
   return undefined
 }
 let draining = false
-export async function drainGenerationInbox(): Promise<void> {
-  if (draining) return
+let fullDrainQueued = false
+let drainScheduled = false
+const changedTaskIds = new Set<string>()
+
+function requestGenerationDrain(taskId: string): void {
+  changedTaskIds.add(taskId)
+  schedulePendingDrain()
+}
+
+function schedulePendingDrain(): void {
+  if (draining || drainScheduled || (!fullDrainQueued && !changedTaskIds.size)) return
+  drainScheduled = true
+  queueMicrotask(() => {
+    drainScheduled = false
+    if (fullDrainQueued || changedTaskIds.size) void drainGenerationInbox(!fullDrainQueued)
+  })
+}
+
+// 只有定时恢复请求全量扫描。全量覆盖开始前的增量，运行中到达的 ID 留给下一批。
+export async function drainGenerationInbox(incremental = false): Promise<void> {
+  if (draining) {
+    if (!incremental) fullDrainQueued = true
+    return
+  }
   draining = true
+  const ids = incremental ? [...changedTaskIds] : undefined
+  changedTaskIds.clear()
+  fullDrainQueued = false
   try {
     // 2026-11-04 出图不交付根因：此前过滤把「已 ACK」的收据整条挡在渲染循环外——子代理/主模型
     // image_get_result（自己 POST job-completion）→ image_result_download（ACK downloaded）几秒内走完，
     // 早于 10s 的 drain tick ⇒ 收据永远进不了渲染分支 ⇒ 整条 SSE 无 image.done（扣了钱、图在 task 里、聊天无图）。
     // 渲染（SSE 展示副作用）与 ACK（模型已取件）是两件事：终态且 !rendered_at 一律进循环渲染；
     // 唤醒通知仍只给「未 ACK」的（见循环内 acked 判定）。
-    const receipts = generationReceipts().filter((r) => !["queued", "running", "unknown"].includes(r.status) &&
+    const candidates = ids ? ids.flatMap((id) => generationReceipt(id) ?? []) : generationReceipts()
+    const receipts = candidates.filter((r) => !["queued", "running", "unknown"].includes(r.status) &&
       ((!r.rendered_at && Date.now() - Math.max(r.created_at || 0, r.updated_at || 0) < 3600_000 && !!resolveSession(r.parent_gw)) ||
-        (r.kind === "image" && r.artifacts.length ? !r.downloaded_at : !r.observed_at)))
+        (r.kind === "image" && r.artifacts.length ? !(r.downloaded_at || r.observed_at) : !r.observed_at)))
     if (!receipts.length) return
     const statusesResponse = await opencodeFetch("/session/status", { timeoutMs: 5000 })
     if (!statusesResponse.ok) return
@@ -260,7 +290,7 @@ export async function drainGenerationInbox(): Promise<void> {
         renderedGeneration(receipt.task_id)
       }
       // 已被模型取件 ACK 的收据只补渲染，不再唤醒（避免对已处理结果重复投递收件箱）。
-      if (receipt.kind === "image" && receipt.artifacts.length ? receipt.downloaded_at : receipt.observed_at) continue
+      if (receipt.kind === "image" && receipt.artifacts.length ? (receipt.downloaded_at || receipt.observed_at) : receipt.observed_at) continue
       if (generationMaintenanceEnabled() || generationStepDrainRequested()) continue
       // 消息通知不是待下载媒体：已提交或结果未知的通知永不定时重投，保留真实 ACK 状态。
       if (receipt.kind === "message" && receipt.notified_at !== null) continue
@@ -324,7 +354,7 @@ export async function drainGenerationInbox(): Promise<void> {
       const jobLines = jobs
         .map((j) => `- task_id=${j.task_id} delivery_id=${j.delivery_id} kind=${j.kind} status=${j.status} download_tool=${j.download_tool}`)
         .join("\n")
-      const text = `【生成结果耐久收件箱】收到 ${jobs.length} 个终态结果。image 任务用 image_get_result 读取确认，有 artifact 的图（含取消前已有产物）用 image_result_download 下载全部 artifact 后确认 downloaded；video 任务用 video_result_fetch 读取确认，再用 video_fetch {task_id} 下载全部 artifact 后确认 downloaded（直链不需要 yt-dlp；不要用 image_result_download 下载视频）。回收工具以 artifact 的真实 mimeType 为准，不以 kind 字面为准；jobs[].download_tool 已标注。kind=message 是耐久兼容通知，直接处理 content 并向 /internal/job-ack 提交 observed，wake: ID 不是平台生成任务。按 task_id/delivery_id 幂等处理，已处理结果不重生成、不重复扣费；失败依真实终态处理，不将等待预算当失败。\n${jobLines}`
+      const text = `【生成结果耐久收件箱】收到 ${jobs.length} 个终态结果。这是后台自动送达的内部回执，严禁向用户复述「已处理在途通知」「收到收件箱」「task_id=…」或原样抄送任务编号。完成读取/下载确认后，只把真正做好的作品（用 [标题](URL)）或需要用户处理的问题，用一句自然的人话告诉用户；若后续步骤还没跑完，直接继续推进即可。\n按本批完整 task_id 分组批取，不逐个轮询。image 任务：图已自动送达用户，用 image_get_result {task_ids:[...]} 读取确认即可，不需要下载；只有后续要本地合成/剪辑才用 image_result_download；video 任务用 video_result_fetch {job_ids:"ID1,ID2"} 批量读取确认，再用 video_fetch {task_id} 下载全部 artifact 后确认 downloaded（直链不需要 yt-dlp；不要用 image_result_download 下载视频）。回收工具以 artifact 的真实 mimeType 为准，不以 kind 字面为准；jobs[].download_tool 已标注。kind=message 是耐久兼容通知，直接处理 content 并向 /internal/job-ack 提交 observed，wake: ID 不是平台生成任务。按 task_id/delivery_id 幂等处理，已处理结果不重生成、不重复扣费；失败依真实终态处理，不将等待预算当失败。\n${jobLines}`
       // 主会话 consumer 照旧 beastAgentField（H43）；子会话用上面算好的 childAgent（H62）。H46 孤儿主会话已在分组前跳过。
       const inboxBody = { ...(parent?.opencodeSessionId === consumer ? beastAgentField(parent) : { agent: childAgent }), parts: [{ type: "text", text }] }
       // H19：仅主会话 consumer 挂原始需求钉（子代理 consumer 不挂，与 beastAgentField 同口径）。
@@ -359,6 +389,9 @@ export async function drainGenerationInbox(): Promise<void> {
     }
   } catch (error) {
     console.error("[gateway] durable generation inbox drain deferred:", error instanceof Error ? error.message : "unavailable")
-  } finally { draining = false }
+  } finally {
+    draining = false
+    schedulePendingDrain()
+  }
 }
 setInterval(() => void drainGenerationInbox(), 10000).unref?.()

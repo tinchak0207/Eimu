@@ -1,0 +1,36 @@
+/* 时间轴工作面动效：全部沿用工作台现有 0.32s cubic-bezier(0.2,0.8,0.2,1) 体系（PRD 4.4）。 */
+@keyframes timeline-item-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes timeline-item-out {
+  from { opacity: 1; transform: scaleX(1); }
+  to { opacity: 0; transform: scaleX(0.9); }
+}
+@keyframes timeline-item-touched {
+  from { box-shadow: inset 0 0 0 2px hsl(var(--ring)); }
+  to { box-shadow: inset 0 0 0 2px hsl(var(--ring) / 0); }
+}
+@keyframes timeline-badge-pop {
+  from { transform: scale(0.4); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes timeline-bulk-fade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+.timeline-item { transition: left 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.timeline-item-dragging { transition: none; }
+.timeline-item-new { animation: timeline-item-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.timeline-item-ghost { animation: timeline-item-out 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; pointer-events: none; transform-origin: left center; }
+.timeline-item-touched { animation: timeline-item-touched 0.6s ease-out both; }
+.timeline-badge-pop { animation: timeline-badge-pop 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.timeline-tracks-bulk { animation: timeline-bulk-fade 0.2s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .timeline-item,
+  .timeline-item-new,
+  .timeline-item-ghost,
+  .timeline-item-touched,
+  .timeline-badge-pop,
+  .timeline-tracks-bulk { animation: none; transition: none; }
+}

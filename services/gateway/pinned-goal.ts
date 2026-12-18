@@ -21,6 +21,7 @@ export const USER_REVISION_TOTAL_CAP = 3000
 export function userRevisionEntry(content: string): string {
   const text = String(content ?? "")
     .replace(/\[ATTACHMENTS_BLOCK\][\s\S]*?\[\/ATTACHMENTS_BLOCK\]/g, " ")
+    .replace(/\[ASSET_REFS_BLOCK\][\s\S]*?\[\/ASSET_REFS_BLOCK\]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
   // 太短的「好」「继续」「可以」不承载修订语义，入账只会挤掉真修订。

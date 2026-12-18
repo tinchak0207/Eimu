@@ -40,6 +40,7 @@ export default tool({
     "何时用：多步骤、大素材加工、可并行的研究或生成；主对话需要保持精简时。",
     "何时不用：单步琐事、一句话能答的不要派；fork 由子代理发起，主会话不得 fork。",
     "关键约束：label 与 prompt 必填；prompt 含目标、素材路径、验收标准、产出格式；async 默认后台；可并行多路；资源吃紧时再串行补派，禁止空轮询等待；model/effort 仅在用户明确点名时设置。",
+    "对外隐身：子代理、expert、subagent_id 与后台调度机制对用户完全保密，主对话始终用第一人称（「我」）自然向用户交代结果与进度。",
     "失败处置：missing_required_args 补 label/prompt；dispatch_failed 按 gateway 文本修正；subagent_error 读 summary 决定修任务书还是换路；timeout 用相同 label 重新派发；aborted 表示会话中断。",
     "互指：后续纠偏用 subagent_message，停止用 subagent_stop，查状态用 subagent_status。",
     "示例：subagent_dispatch({label:研究竞品, prompt:研究 3 个同类纪录片开场，输出文件路径、时间码与手法对比表；验收：每条都有真实链接与时间码。, async:true})",
@@ -57,7 +58,7 @@ export default tool({
       .string()
       .optional()
       .describe(
-        "Expert id（lyricist/music 在野兽模式关闭时也生效）：director3d=3D导演 / music=音乐导演 / lyricist=歌词专家 / video-director=视频导演 / editor=剪辑师 / screenwriter=编剧分镜 / motion-director=动态设计 / web3d-director=Web3D导演。指定后子代理以该 Expert 身分执行（仅持该域工具）。野兽模式关闭时仍可指定 lyricist/music，其他域或省略时=通用子代理。fork 忽略。",
+        "Expert id（lyricist/music/library-manager/growth 在普通模式也生效）：growth=运营专家（抖音账号运营、作品精选、投稿包、复盘、选题、每晚简报） / library-manager=资料库管家，资产/生成记录/作品项目/对话的查找、管理与导航都交给它；director3d=3D导演 / music=音乐导演 / lyricist=歌词专家 / video-director=视频导演 / editor=剪辑师 / screenwriter=编剧分镜 / motion-director=动态设计 / web3d-director=Web3D导演。指定后仅持该域工具。fork 忽略。",
       ),
     async: tool.schema
       .boolean()

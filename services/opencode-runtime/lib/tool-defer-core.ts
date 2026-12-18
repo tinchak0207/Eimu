@@ -32,7 +32,7 @@ const CORE = new Set(
     "video_transcribe", "video_fetch", "video_evidence", "video_result_fetch", "video_quote",
     "run_py", "model3d_generate", "workflow_write", "workflow_history", "workflow_status", "search_web",
     // 记忆要当场记、当面说（2026-11-24 用户裁定），不能被折叠成「首次调用先挡一次」
-    "memory_note", "user_memory_recall", "memory_forget", "chat_history_search",
+    "memory_note", "user_memory_recall", "memory_forget", "chat_history_search", "asset_inspect_context",
     ...(process.env.TOOL_DEFER_CORE_EXTRA ?? "").split(/[\s,]+/).filter(Boolean),
   ],
 )
@@ -94,7 +94,7 @@ export function argsLookValid(args: unknown, schema: Json): boolean {
   const props = isObj(schema.properties) ? schema.properties : {}
   const required = Array.isArray(schema.required) ? schema.required.filter((x): x is string => typeof x === "string") : []
   if (required.some((k) => args[k] === undefined)) return false
-  if (schema.additionalProperties === false && Object.keys(args).some((k) => !(k in props))) return false
+  if (schema.additionalProperties === false && Object.keys(args).some((k) => k !== ACTIVITY_KEY && !(k in props))) return false
   return true
 }
 
@@ -142,4 +142,16 @@ export function base64ArgGate(toolID: string, args: unknown): string | null {
     `【${toolID} 参数被拦截：本次未执行、未扣费】参数里有 ${longest} 字符的 base64 内联数据。` +
     `不要把文件内容写进参数（会逐字消耗输出 token、又慢又贵）：改传工作区内的文件绝对路径（如 uploads/<session>/ 下的附件）或 http(s) URL 后重新调用。`
   )
+}
+
+/** 工具卡标题（2026-12-02）：每个工具都带一个可选 activity＝「现在在做什么」，由模型自己写，前端卡片直接当标题。 */
+export const ACTIVITY_KEY = "activity"
+const ACTIVITY_DESC = "用一句话（≤16字）说明你现在在做什么，直接显示给用户当步骤标题，如「检查海报文字有没有错」「把三张图拼成一页」；写目的不要写工具名。"
+export function addActivityParam(output: { jsonSchema?: unknown }): boolean {
+  const schema = output.jsonSchema
+  if (!isObj(schema) || schema.type !== "object" || schema.additionalProperties === false) return false
+  const props = isObj(schema.properties) ? schema.properties : {}
+  if (ACTIVITY_KEY in props) return false
+  schema.properties = { ...props, [ACTIVITY_KEY]: { type: "string", description: ACTIVITY_DESC } }
+  return true
 }

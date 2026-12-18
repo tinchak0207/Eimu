@@ -339,7 +339,11 @@ export function slimHistoryMessages(msgs: unknown[]): unknown[] {
           if (type === "file") {
             const f: Record<string, unknown> = { type: "file" }
             for (const k of ["url", "mime", "filename", "size"] as const) {
-              if (part[k] !== undefined) f[k] = part[k]
+              if (part[k] === undefined) continue
+              // 2026-11-29：网关为模型内联的 data: base64（图/音频，单段可达数 MB）只属于模型上下文；
+              // 前端 isPublicUrl 本就丢弃非 http(s) 的 file part，原样回传＝纯跨境浪费（实测 3.9MB/会话）。
+              if (k === "url" && !(typeof part.url === "string" && /^https?:\/\//i.test(part.url))) continue
+              f[k] = part[k]
             }
             parts.push(f)
             continue
@@ -397,7 +401,11 @@ export function slimHistoryMessages(msgs: unknown[]): unknown[] {
   return out
 }
 
-export async function handleGetSessionMessages(key: string, id: string): Promise<Response> {
+const HISTORY_CACHE_TTL_MS = 120_000
+const HISTORY_CACHE_MAX = 12
+const historyPayloadCache = new Map<string, { counter: number; at: number; body: Buffer }>()
+
+export async function handleGetSessionMessages(key: string, id: string, limit?: number): Promise<Response> {
   const state = getOwnedSession(key, id)
   if (!state) return jsonError(404, "session not found", "not_found", "not_found")
   const cursor = {
@@ -410,6 +418,26 @@ export async function handleGetSessionMessages(key: string, id: string): Promise
         : null,
   }
   try {
+    // 2026-11-29：大会话 opencode 返回 18–22MB，解析＋瘦身＋gzip 实测 1–2s。消息只经事件变动
+    // （event_counter 单调递增），同游标且 2 分钟内的重复加载直接回上次压好的字节。
+    if (limit !== undefined) {
+      // 懒加载首屏：只取最近 limit 条（opencode 原生 ?limit，约 50ms），partial=true 表示前面还有更早的；
+      // 没有更早的（总数 ≤ limit）则 partial=false，客户端不必再拉全史。
+      const tailRes = await opencodeFetch(`/session/${state.opencodeSessionId}/message?limit=${limit}`, { timeoutMs: 15_000 })
+      if (!tailRes.ok) return Response.json({ messages: [], ...cursor, fallback: "replay_only" })
+      const tailMsgs: unknown = await tailRes.json()
+      if (!Array.isArray(tailMsgs) || tailMsgs.length === 0) return Response.json({ messages: [], ...cursor, fallback: "replay_only" })
+      const partial = !!tailRes.headers.get("x-next-cursor")
+      return new Response(gzipSync(Buffer.from(JSON.stringify({ messages: slimHistoryMessages(tailMsgs), ...cursor, partial }))), {
+        headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
+      })
+    }
+    const hit = historyPayloadCache.get(id)
+    if (hit && hit.counter === state.eventCounter && Date.now() - hit.at < HISTORY_CACHE_TTL_MS) {
+      historyPayloadCache.delete(id)
+      historyPayloadCache.set(id, hit) // LRU 触摸
+      return new Response(hit.body, { headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" } })
+    }
     const res = await opencodeFetch(`/session/${state.opencodeSessionId}/message`, {
       timeoutMs: 30_000,
     })
@@ -422,7 +450,18 @@ export async function handleGetSessionMessages(key: string, id: string): Promise
     }
     // 成功路径体积大（实测单会话 452KB），瘦身后再 gzip 传输；降级路径体积小维持原样。
     const payload = { messages: slimHistoryMessages(msgs), ...cursor }
-    return new Response(gzipSync(Buffer.from(JSON.stringify(payload))), {
+    const body = gzipSync(Buffer.from(JSON.stringify(payload)))
+    // 只缓存以拉取前游标压的字节；拉取期间游标若已前进（有新帧）则不缓存，避免旧快照被当新。
+    if (state.eventCounter === cursor.event_counter) {
+      historyPayloadCache.delete(id)
+      historyPayloadCache.set(id, { counter: cursor.event_counter, at: Date.now(), body })
+      while (historyPayloadCache.size > HISTORY_CACHE_MAX) {
+        const oldest = historyPayloadCache.keys().next().value
+        if (oldest === undefined) break
+        historyPayloadCache.delete(oldest)
+      }
+    }
+    return new Response(body, {
       headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
     })
   } catch {

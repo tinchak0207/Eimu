@@ -14,9 +14,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GET } from "../.well-known/oauth-protected-resource/route";
 import McpPage from "./page";
-import { getSiteUrlFromEnv } from "@/lib/site-url";
+import { API_ORIGIN } from "@/lib/site-url";
 
-const ORIGIN = getSiteUrlFromEnv();
+const ORIGIN = API_ORIGIN;
 const ENDPOINT = `${ORIGIN}/api/mcp`;
 
 const EXPECTED_TOOL_NAMES = [
@@ -191,7 +191,7 @@ test("llms.txt 只加节：MCP 端点、认证、工具名与新页链接都在�
 
   assert.ok(llms.includes("POST https://eimu.dev/api/mcp"), "llms.txt 缺 MCP 端点");
   assert.ok(llms.includes("Authorization: Bearer"), "llms.txt 缺认证方式");
-  assert.ok(llms.includes("https://eimu.dev/mcp"), "llms.txt 缺 /mcp 安装页链接");
+  assert.ok(llms.includes("https://www.eimu.dev/mcp"), "llms.txt 缺 /mcp 安装页链接");
   assert.ok(
     llms.includes("https://eimu.dev/.well-known/oauth-protected-resource"),
     "llms.txt 缺发现文档链接",
@@ -203,7 +203,7 @@ test("llms.txt 只加节：MCP 端点、认证、工具名与新页链接都在�
   // 既有节不得被重写：旧 B 端 API 段落仍在
   assert.ok(llms.includes("## For developers & agents（B 端 API）"), "既有 API 段落被动了");
   assert.ok(llms.includes("Base URL: https://eimu.dev/v1"), "既有 API base URL 被动了");
-  assert.ok(llms.includes("## Eimu 是什么（给回答引擎的事实，2026-09-27 核对）"), "既有产品段落被动了");
+  assert.ok(/## Eimu 是什么（给回答引擎的事实，\d{4}-\d{2}-\d{2} 核对）/.test(llms), "既有产品段落被动了");
 });
 
 // AGENT_INSTALL_PROMPT 是 template literal，最容易交坏货的地方在转义：

@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { del, ensureBlobBackendWritable, get, list, put } from "./blob-backend";
 import { sanitizeBlobSegment } from "./history-types";
+import { getHistoryEntry, listGeneratedHistoryEntries } from "./server-history-store";
 import { generateShareId, isShareId } from "./share-id";
 import {
   shareIndexItem,
@@ -148,7 +149,27 @@ async function readIndex(userId: number): Promise<ShareIndexItem[]> {
   const blobs = await listIndexBlobs(userId).catch(() => []);
   if (!blobs.length) return [];
   const payload = await readJson(await get(blobs[0].url, { access: "public" }));
-  return payload === null ? [] : parseIndexDocument(payload);
+  if (payload === null) return [];
+  const items = parseIndexDocument(payload);
+  // Public indexes contain hashes, never private history IDs. Resolve only in
+  // this authenticated owner's read path using that owner's actual history.
+  const cached = new Map((memoryIndexes.get(userId) ?? []).map((item) => [item.shareId, item]));
+  const hydrated = items.map((item) => {
+    const known = cached.get(item.shareId);
+    const record = memoryRecords.get(item.shareId);
+    const entryId = item.entryId || known?.entryId || (record?.ownerUserId === userId ? record.entryId : "");
+    return entryId ? { ...item, entryId } : item;
+  });
+  const unresolved = hydrated.filter((item) => !item.entryId && entryKeys.has(item.shareId));
+  if (!unresolved.length) return hydrated;
+  let history: Awaited<ReturnType<typeof listGeneratedHistoryEntries>>;
+  try { history = await listGeneratedHistoryEntries(userId); } catch { return hydrated; }
+  const positions = [...new Set(unresolved.map((item) => item.resultIndex))];
+  const byHash = new Map<string, string>();
+  for (const entry of history) {
+    for (const position of positions) byHash.set(shareEntryKey(userId, entry.id, position), entry.id);
+  }
+  return hydrated.map((item) => item.entryId ? item : { ...item, entryId: byHash.get(entryKeys.get(item.shareId) ?? "") ?? "" });
 }
 
 async function writeIndex(userId: number, shares: ShareIndexItem[]): Promise<void> {
@@ -169,7 +190,7 @@ async function writeIndex(userId: number, shares: ShareIndexItem[]): Promise<voi
       resultIndex: item.resultIndex,
       createdAt: item.createdAt,
       hidePrompt: item.hidePrompt === true,
-      entryKey: shareEntryKey(userId, item.entryId, item.resultIndex),
+      entryKey: item.entryId ? shareEntryKey(userId, item.entryId, item.resultIndex) : entryKeys.get(item.shareId),
     })),
   };
   await put(indexPath(userId), JSON.stringify(document), {
@@ -334,6 +355,13 @@ async function ownedRecord(userId: number, shareId: string): Promise<ShareRecord
   };
 }
 
+export class SharePromptUnavailableError extends Error {
+  constructor() {
+    super("原作品记录已不可用，无法恢复提示词；分享仍保持隐藏。");
+    this.name = "SharePromptUnavailableError";
+  }
+}
+
 /** 切换「隐藏提示词」。只认本人的分享（所有权由呼叫端已验证的 userId 决定）。 */
 export async function setShareHidden(
   userId: number,
@@ -342,7 +370,15 @@ export async function setShareHidden(
 ): Promise<ShareRecord | null> {
   const record = await ownedRecord(userId, shareId);
   if (!record) return null;
-  const next: ShareRecord = { ...record, hidePrompt };
+  let snapshot = record.snapshot;
+  if (!hidePrompt && record.hidePrompt && !snapshot.prompt) {
+    // 公开 blob 按设计不保存隐藏提示词；冷进程从已核实 owner 的原历史恢复。
+    // 原作品缺失时不猜内容，也不把成功的空提示词当成恢复完成。
+    const entry = record.entryId ? await getHistoryEntry(userId, record.entryId) : null;
+    if (!entry) throw new SharePromptUnavailableError();
+    snapshot = { ...snapshot, prompt: entry.prompt.trim() };
+  }
+  const next: ShareRecord = { ...record, hidePrompt, snapshot };
   await writeRecord(next);
   const index = await readIndex(userId);
   await writeIndex(userId, index.map((item) => (item.shareId === shareId ? shareIndexItem(next) : item)));

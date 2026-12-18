@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import { useAuth } from "@/hooks/use-auth";
 import type { UseCanvasChatReturn } from "@/hooks/use-canvas-chat";
 import {
   deriveNextStep,
@@ -18,9 +19,9 @@ import {
 import { shotMediaReadiness } from "@/lib/canvas/storyboard-shots";
 import type { CanvasNode } from "@/lib/canvas/types";
 import { cn } from "@/lib/utils";
-import { LineageDrawer } from "@/components/lineage/LineageDrawer";
-import { cardToLineageView } from "@/lib/media/lineage-view";
-import { CHARACTER_CARD_KIND_LABEL } from "@/lib/media/character-cards";
+import { ProjectAssetLibraryPanel } from "@/components/assets/ProjectAssetLibraryPanel";
+import { registerLiveCanvas } from "@/lib/library/canvas-live";
+import { closeLibrary } from "@/lib/library/library-store";
 import { CreationFlowPanel, type QcFlowView, type VoiceoverFlowView } from "./CreationFlowPanel";
 import { formatRelative, toDvh } from "./embed-helpers";
 import type { ReviewPanelKind } from "@/components/assets/AssetReviewPanel";
@@ -33,10 +34,7 @@ interface CanvasEmbedOverlaysProps {
   /** Wave C：agent 画布操作自动化状态提示（ops 一到由宿主自动执行）。 */
   pendingOps: UseCanvasChatReturn["pendingAgentOps"];
   /** P2：角色/场景卡面板。 */
-  cardsOpen: boolean;
   /** G2（2026-09-16）：作品/剧集面板。 */
-  creationFlowOpen: boolean;
-  onCloseCreationFlow: () => void;
   /** 历史画布下拉。 */
   historyOpen: boolean;
   onCloseHistory: () => void;
@@ -274,9 +272,6 @@ export function CanvasEmbedOverlays({
   height,
   expanded,
   pendingOps,
-  cardsOpen,
-  creationFlowOpen,
-  onCloseCreationFlow,
   historyOpen,
   onCloseHistory,
   elementListOpen,
@@ -287,12 +282,6 @@ export function CanvasEmbedOverlays({
   viewportSizeRef,
   setSelectedIds,
 }: CanvasEmbedOverlaysProps) {
-  // REQ-D1：资产卡「溯源」抽屉——卡片面板每行一颗入口，单例抽屉挂在本浮层。
-  const [lineageCardId, setLineageCardId] = useState<string | null>(null);
-  const lineageCard = lineageCardId
-    ? canvas.characterCards.find((card) => card.id === lineageCardId) ?? null
-    : null;
-
   // 补齐配音（`shot-audio`）：主动作＝干跑报价（不扣费），确认键才真跑；在途时锁住防重复送出。
   const [voiceover, setVoiceover] = useState<VoiceoverFlowView>({ status: "idle" });
   const voiceoverBusyRef = useRef(false);
@@ -340,11 +329,12 @@ export function CanvasEmbedOverlays({
     }
   };
   // 成片收据：面板打开时查一次（站点成片索引），成功＝流程收口为「预览成片」而不是再叫人去剪辑。
+  const { user } = useAuth();
   const [cutReceipt, setCutReceipt] = useState<{ hasCut: boolean } | null>(null);
+  const flowProjectId = canvas.getProjectId();
   useEffect(() => {
-    if (!creationFlowOpen) return;
-    const projectId = canvas.getProjectId();
-    if (!projectId) return;
+    const projectId = flowProjectId;
+    if (!user || !projectId) return;
     const controller = new AbortController();
     fetch(`/api/canvas/masters?projectId=${encodeURIComponent(projectId)}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
@@ -353,7 +343,7 @@ export function CanvasEmbedOverlays({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [creationFlowOpen, canvas]);
+  }, [user, flowProjectId]);
 
   const startVoiceoverQuote = async () => {
     if (voiceoverBusyRef.current) return;
@@ -400,6 +390,63 @@ export function CanvasEmbedOverlays({
         return;
     }
   };
+
+  // 并进资料库：画布顶栏的「角色卡／项目资产／作品」三颗钮已移除，对应能力以「活画布」身份登记给资料库——
+  // 角色设定里的锁定开关、作品详情里的制作进度、项目归属标签，读的都是这里的真状态与真处理函数。
+  useEffect(() => {
+    registerLiveCanvas({
+      projectId: canvas.getProjectId(),
+      activeCardIds: canvas.activeCardIds,
+      toggleCard: canvas.toggleCharacterCard,
+      renderCreationFlow: () => {
+        const summary = summarizeCreationFlow({
+          projectType: canvas.projectType,
+          currentStep: canvas.currentStep,
+          episodes: canvas.episodes,
+          nodes: canvas.nodes,
+        });
+        return (
+          <CreationFlowPanel
+            embedded
+            summary={summary}
+            nextStep={deriveNextStep(
+              creationFlowSnapshot(
+                summary,
+                focusEpisodeId ? scopeNodesToEpisode(canvas.nodes, focusEpisodeId) : canvas.nodes,
+                cutReceipt?.hasCut === true,
+              ),
+            )}
+            onNextAction={(surface, id) => {
+              closeLibrary(); // 下一步的落点在画布上，先把借来的屏还回去
+              handleNextAction(surface, id);
+            }}
+            focusEpisodeId={focusEpisodeId}
+            onSelectEpisode={(id) => {
+              setFocusEpisodeId(id);
+              setVoiceover({ status: "idle" });
+              setQc({ status: "idle" });
+            }}
+            qc={qc}
+            onRunQc={() => void runQc()}
+            voiceover={voiceover}
+            onVoiceoverConfirm={() => void confirmVoiceover()}
+            onClose={() => {}}
+          />
+        );
+      },
+      renderProjectAssets: () => (
+        <ProjectAssetLibraryPanel
+          embedded
+          open
+          onClose={() => {}}
+          projectId={canvas.getProjectId()}
+          isLoggedIn
+          onTagsChange={canvas.refreshCharacterCards}
+        />
+      ),
+    });
+  });
+  useEffect(() => () => registerLiveCanvas(null), []);
 
   return (
     <>
@@ -497,142 +544,6 @@ export function CanvasEmbedOverlays({
           {reviewPendingCount > 0 ? ` · 待确认 ${reviewPendingCount}` : ""}
         </button>
       </div>
-
-      {/* P2：角色/场景卡面板——卡列表、生效 badge、锁定/解锁、删卡 */}
-      {cardsOpen && (
-        <div
-          data-canvas-interactive
-          className="ce-embed-leftpop lg-sheet pointer-events-auto absolute z-20 w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-ios-2xl"
-          style={{
-            left: "calc(0.75rem + env(safe-area-inset-left, 0px))",
-            top: "calc(3.5rem + env(safe-area-inset-top, 0px))",
-            maxHeight: "min(64dvh, 420px)",
-          }}
-        >
-          <div className="border-b px-3 py-2.5">
-            <p className="text-ios-caption1 font-semibold text-foreground">实体卡（角色 / 场景 / 风格 / 道具 / 音频）</p>
-            <p className="mt-0.5 text-ios-caption2 leading-snug text-foreground/45">
-              锁定后本画布所有生成自动携带（提示词前缀 + 参考图 + 负面词）
-            </p>
-          </div>
-          {canvas.characterCards.length === 0 ? (
-            <p className="px-3.5 py-3 text-ios-caption1 text-foreground/45">
-              还没有卡 · 右键参考图节点「存为卡并锁定」
-            </p>
-          ) : (
-            canvas.characterCards.map((card) => {
-              const active = canvas.activeCardIds.includes(card.id);
-              return (
-                <div
-                  key={card.id}
-                  className="flex items-center gap-2 border-b px-3 py-2.5 last:border-b-0"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-1.5 truncate text-ios-caption1 font-medium text-foreground">
-                      <span className="truncate">{card.name}</span>
-                      <span className="shrink-0 rounded-full bg-black/5 px-1.5 py-0.5 text-ios-caption2 text-muted-foreground">
-                        {CHARACTER_CARD_KIND_LABEL[card.kind]}
-                      </span>
-                      {card.variantOf && (
-                        <span className="shrink-0 rounded-full bg-ios-blue/[0.12] px-1.5 py-0.5 text-ios-caption2 text-ios-blue">
-                          变体
-                        </span>
-                      )}
-                    </p>
-                    <p className="mt-0.5 truncate text-ios-caption2 text-foreground/45">
-                      {active ? (
-                        <span className="font-medium text-ios-green">生效中</span>
-                      ) : (
-                        "未锁定"
-                      )}
-                      {card.references.length > 0 ? ` · ${card.references.length} 张参考图` : ""}
-                      {card.prompt ? " · 有描述" : ""}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => canvas.toggleCharacterCard(card.id)}
-                    className={
-                      active
-                        ? "shrink-0 cursor-pointer rounded-lg bg-ios-green/10 px-2 py-1 text-ios-caption1 font-medium text-ios-green hover:bg-ios-green/20"
-                        : "shrink-0 cursor-pointer rounded-lg bg-black/5 px-2 py-1 text-ios-caption1 font-medium text-muted-foreground hover:bg-black/10"
-                    }
-                  >
-                    {active ? "解锁" : "锁定"}
-                  </button>
-                  {/* REQ-D1 溯源入口：卡本体的血统抽屉（「存为卡片」登记的来源可查）。 */}
-                  <button
-                    type="button"
-                    aria-label={`溯源卡 ${card.name}`}
-                    onClick={() => setLineageCardId(card.id)}
-                    className="shrink-0 cursor-pointer rounded-lg px-1.5 py-1 text-ios-caption1 text-foreground/45 hover:bg-black/5 hover:text-ios-blue"
-                  >
-                    溯源
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`删除卡 ${card.name}`}
-                    onClick={() => void canvas.removeCharacterCard(card.id)}
-                    className="shrink-0 cursor-pointer rounded-lg px-1.5 py-1 text-ios-caption1 text-foreground/45 hover:bg-black/5 hover:text-destructive"
-                  >
-                    删除
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {lineageCard && (
-        <LineageDrawer
-          host={cardToLineageView(lineageCard)}
-          hostKindLabel="资产卡"
-          onClose={() => setLineageCardId(null)}
-        />
-      )}
-
-      {/* G2（2026-09-16）：作品/剧集面板——与角色卡同款左侧弹层；资料全部取自
-          hook 既有出口（projectType/currentStep/episodes/nodes），本层零新增状态。 */}
-      {creationFlowOpen && (
-        (() => {
-          // 面板打开才算（nodes 可能上百颗）：现况快照与下一步都由此推导，零新增状态。
-          const summary = summarizeCreationFlow({
-            projectType: canvas.projectType,
-            currentStep: canvas.currentStep,
-            episodes: canvas.episodes,
-            nodes: canvas.nodes,
-          });
-          return (
-            <CreationFlowPanel
-              summary={summary}
-              nextStep={deriveNextStep(
-                creationFlowSnapshot(
-                  summary,
-                  focusEpisodeId ? scopeNodesToEpisode(canvas.nodes, focusEpisodeId) : canvas.nodes,
-                  cutReceipt?.hasCut === true,
-                ),
-              )}
-              onNextAction={handleNextAction}
-              focusEpisodeId={focusEpisodeId}
-              onSelectEpisode={(id) => {
-                setFocusEpisodeId(id);
-                setVoiceover({ status: "idle" });
-                setQc({ status: "idle" });
-              }}
-              qc={qc}
-              onRunQc={() => void runQc()}
-              voiceover={voiceover}
-              onVoiceoverConfirm={() => void confirmVoiceover()}
-              onClose={() => {
-                // 关闭即丢掉上一轮报价/结果（避免下次打开看到过期币数）。
-                setVoiceover({ status: "idle" });
-                onCloseCreationFlow();
-              }}
-            />
-          );
-        })()
-      )}
 
       {/* 历史画布下拉 */}
       {historyOpen && (

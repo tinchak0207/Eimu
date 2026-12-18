@@ -272,8 +272,12 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
  * 这里只补契约级校验（messages 必为阵列、event_counter 必为有限非负数），
  * 校验失败丢 parse_error 让调用方走降级路径；逐 part 防呆归归一化层。
  */
-export async function fetchAgentSessionMessages(sessionId: string): Promise<AgentSessionHistoryResponse> {
-  const data = await agentFetch(`/api/agent/sessions/${encodeURIComponent(sessionId)}`, { method: "GET" });
+export async function fetchAgentSessionMessages(
+  sessionId: string,
+  opts?: { limit?: number },
+): Promise<AgentSessionHistoryResponse> {
+  const qs = opts?.limit && opts.limit > 0 ? `?limit=${Math.floor(opts.limit)}` : "";
+  const data = await agentFetch(`/api/agent/sessions/${encodeURIComponent(sessionId)}${qs}`, { method: "GET" });
   const d = (data ?? {}) as Record<string, unknown>;
   if (!Array.isArray(d.messages)) {
     throw new AgentChatError("parse_error", "服务器未返回有效的历史消息列表。");
@@ -289,6 +293,7 @@ export async function fetchAgentSessionMessages(sessionId: string): Promise<Agen
     event_counter: counter,
     replay_first_id: typeof replayFirst === "number" && Number.isFinite(replayFirst) ? replayFirst : null,
     ...(fallback ? { fallback } : {}),
+    ...(d.partial === true ? { partial: true } : {}),
   };
 }
 

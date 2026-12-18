@@ -110,7 +110,11 @@ function argsSummary(input: unknown): string | undefined {
   if (typeof input === "string") return input.length > 200 ? `${input.slice(0, 200)}…` : input;
   if (input === null || input === undefined) return undefined;
   try {
-    const s = JSON.stringify(input);
+    // activity（模型自述标题）排最前，截断时也不丢。
+    const rec = input as Record<string, unknown>;
+    const act = typeof rec.activity === "string" ? rec.activity.trim().slice(0, 60) : "";
+    const { activity: _drop, ...rest } = rec;
+    const s = JSON.stringify(act ? { activity: act, ...rest } : input);
     return s.length > 200 ? `${s.slice(0, 200)}…` : s;
   } catch {
     return undefined;
@@ -406,11 +410,14 @@ export function normalizeOpenCodeMessages(messages: OpenCodeMessage[]): Normaliz
     // 保持「文字→工具→文字→图」的原始时序。
     let pendingText: string[] = [];
     let pendingReasoning: string[] = [];
+    let pendingReasoningMs = 0;
     const flush = (): void => {
       // 内部框架段剥离（live 路径 gateway 出站已剥、历史路径此前漏）：
       // `## Objective` 等模型工作状态骨架不得当正文渲染。
       const text = stripInternalSections(pendingText.join("\n"));
       const reasoning = pendingReasoning.join("\n");
+      const reasoningMs = pendingReasoningMs;
+      pendingReasoningMs = 0;
       pendingText = [];
       pendingReasoning = [];
       if (text.length === 0 && reasoning.length === 0) return;
@@ -426,6 +433,7 @@ export function normalizeOpenCodeMessages(messages: OpenCodeMessage[]): Normaliz
         streaming: false,
       };
       if (reasoning.length > 0) item.reasoning = reasoning;
+      if (reasoning.length > 0 && reasoningMs > 0) item.reasoningMs = reasoningMs;
       items.push(item);
     };
 
@@ -443,7 +451,13 @@ export function normalizeOpenCodeMessages(messages: OpenCodeMessage[]): Normaliz
       }
       if (type === "reasoning") {
         const t = asString(part.text);
-        if (t && t.trim().length > 0) pendingReasoning.push(t);
+        if (t && t.trim().length > 0) {
+          pendingReasoning.push(t);
+          const time = asRecord(part.time);
+          if (typeof time?.start === "number" && typeof time.end === "number" && time.end > time.start) {
+            pendingReasoningMs += time.end - time.start;
+          }
+        }
         continue;
       }
       if (type === "tool") {

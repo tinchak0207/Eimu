@@ -21,8 +21,8 @@ import {
 
 export const AGENT_GATEWAY_DEFAULT_ORIGIN = "https://store.tinchak0207.xyz";
 
-/** 10 秒硬超时：对话代理不该把请求挂死。 */
-const AGENT_GATEWAY_TIMEOUT_MS = 10_000;
+/** 25 秒硬超时：兼容并发列会话/注记忆开会话，避免 10 秒过短误报 502。 */
+const AGENT_GATEWAY_TIMEOUT_MS = 25_000;
 
 /** 取 agent 闸道 origin，去掉尾部斜线，避免组 URL 时出现双斜线。 */
 export function agentGatewayOrigin(env: NodeJS.ProcessEnv = process.env): string {

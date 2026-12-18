@@ -98,7 +98,7 @@ export const decoder = new TextDecoder()
 // 的判断，不代表这把 key 持续无效），短 TTL 限制单次瞬时失败的爆炸半径。
 export const KEY_NEG_CACHE_TTL_MS = 15_000
 
-export async function validateApiKey(key: string): Promise<boolean> {
+export async function validateApiKey(key: string): Promise<boolean | null> {
   pruneExpiringMap(keyCache)
   const now = Date.now()
   const cached = keyCache.get(key)
@@ -126,7 +126,7 @@ export async function validateApiKey(key: string): Promise<boolean> {
     pruneExpiringMap(keyCache)
     keyCache.set(key, { ok, expiresAt: now + (ok ? KEY_CACHE_TTL_MS : KEY_NEG_CACHE_TTL_MS) })
   }
-  return ok
+  return conclusive ? ok : null
 }
 
 // ---- canonical identity (R6): raw B key -> owner derived key ----

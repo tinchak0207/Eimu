@@ -5,6 +5,8 @@ import { Brain, Check, ChevronDown, Copy, Navigation } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentAssistantTextItem, AgentSteerStatus, AgentUserTurnItem } from "@/lib/agent/agent-chat-types";
 import { parseUserAttachmentBlock, AgentAttachmentCards } from "./AgentAttachmentCards";
+import { extractAssetRefs } from "@/lib/library/asset-ref";
+import { LibraryRefBadges } from "@/components/library/LibraryRefBadges";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { useAgentChatSend } from "./agent-chat-send-context";
 import { useHideAgentReasoning } from "@/lib/agent/agent-display-preferences";
@@ -56,6 +58,22 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
+/**
+ * 思考行的「思考了什么」：取模型自己写的最后一个 **标题**，没有标题取首句。
+ * 只收中文（至少 4 个汉字）；英文摘要不硬塞进中文界面，回落到秒数。
+ */
+export function reasoningGist(reasoning: string): string | undefined {
+  const lines = reasoning.split("\n").map((l) => l.trim()).filter(Boolean);
+  const titles = lines.map((l) => /^(?:\*\*(.+?)\*\*|#{1,4}\s+(.+))$/.exec(l)).filter((m) => m !== null);
+  const last = titles[titles.length - 1];
+  const raw = last
+    ? (last[1] ?? last[2] ?? "")
+    : (lines[0] ?? "").replace(/^(?:(?:好的?|嗯+|好吧|首先|现在)[，,、。\s]+)+/, "").split(/[。！？!?；;：:，,]/)[0];
+  const clean = raw.replace(/[*`#>]/g, "").trim();
+  if ((clean.match(/[\u4e00-\u9fff]/g)?.length ?? 0) < 4) return undefined;
+  return clean.length > 22 ? `${clean.slice(0, 22)}…` : clean;
+}
+
 function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProps) {
   const isUser = item.kind === "user";
   const reducedMotion = usePrefersReducedMotion();
@@ -65,9 +83,12 @@ function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProp
 
   // 罪状 1：用户消息里的 [ATTACHMENTS_BLOCK] 不再以裸文本示人——正文摘干净，
   // 附件解析成微信式卡片渲染在正文下方。没有区块时解析原样放行，一字不动。
-  const userParsed = isUser ? parseUserAttachmentBlock(item.text) : null;
+  // 资料库超级附件（[ASSET_REFS_BLOCK]）先摘：气泡里还原成胶囊，不露结构化文本。
+  const assetRefsParsed = isUser ? extractAssetRefs(item.text) : null;
+  const userParsed = isUser ? parseUserAttachmentBlock(assetRefsParsed?.text ?? item.text) : null;
   const hasAttachments = userParsed !== null && userParsed.refs.length > 0;
-  const displayText = hasAttachments ? userParsed.cleanText : item.text;
+  const libraryRefs = assetRefsParsed?.refs ?? [];
+  const displayText = userParsed !== null ? userParsed.cleanText : item.text;
 
   // 文案（2026-09-20）：已结算＝「已思考 · N 秒」，还在想＝「正在思考…」，
   // 无计时资料＝「已思考」——见下方 reasoningLabel。
@@ -111,15 +132,21 @@ function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProp
   //   其余（已完成但没有计时资料，例如历史回放重建的条目）→ 已思考，不编秒数。
   // 只是一个字串，渲染在同一颗 span 里，触控区／chevron／copy 按钮都不动。
   const reasoningMs = item.kind === "assistant" ? item.reasoningMs : undefined;
+  const gist = item.kind === "assistant" && item.reasoning ? reasoningGist(item.reasoning) : undefined;
   const reasoningLabel =
-    reasoningMs !== undefined
-      ? `已思考 · ${Math.max(1, Math.round(reasoningMs / 1000))} 秒`
-      : item.kind === "assistant" && item.streaming
-        ? "正在思考…"
-        : "已思考";
+    item.kind === "assistant" && item.streaming && reasoningMs === undefined
+      ? "正在思考…"
+      : gist !== undefined
+        ? `思考了 ${gist}`
+        : reasoningMs !== undefined
+          ? `思考了 ${Math.max(1, Math.round(reasoningMs / 1000))} 秒`
+          : "思考过";
+  // 只有思考、没有正文的条目＝一行工具行：不撑空白占位行（那是思考行下方大空隙的来源）。
+  const thoughtOnly = item.kind === "assistant" && Boolean(item.reasoning) && !hideReasoning && !displayText.trim();
 
   // 保留推理数据和全部 hooks；纯推理条目隐藏后不留下气泡占位。
   if (hideReasoning && item.kind === "assistant" && item.reasoning && !displayText.trim()) return null;
+  if (item.kind === "assistant" && !item.streaming && !item.reasoning && !displayText.trim()) return null;
 
   return (
     <div
@@ -148,24 +175,24 @@ function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProp
             区块又收回去。 */}
         {item.kind === "assistant" && item.reasoning && !hideReasoning ? (
           <details
-            className="mb-1.5 [&_.brain-chevron]:transition-transform [&[open]>.brain-summary_.brain-chevron]:rotate-180"
+            className={cn(!thoughtOnly && "mb-1.5", "[&_.brain-chevron]:transition-transform [&[open]>.brain-summary_.brain-chevron]:rotate-180")}
             open={reasoningOpen}
             onToggle={onReasoningToggle}
           >
             {/* 触控目标 ≥44px：行动端没有 hover，摘要行要按得到（详情由内部 span 撑高）。
                 select-none 只锁摘要行（避免拖选时把「思考过程」标签一起圈走），
                 展开后的思维链内容可自由选取复制。 */}
-            <summary onClick={() => { reasoningTouched.current = true; }} className="brain-summary block min-h-11 cursor-pointer touch-manipulation select-none [-webkit-tap-highlight-color:transparent]">
-              <span className="flex min-h-11 items-center gap-1.5 text-ios-footnote font-medium text-muted-foreground">
+            <summary onClick={() => { reasoningTouched.current = true; }} className="brain-summary agent-tool-row block min-h-11 cursor-pointer touch-manipulation select-none [-webkit-tap-highlight-color:transparent]">
+              <span className="agent-tool-row flex min-h-11 items-center gap-2 text-ios-footnote font-medium text-muted-foreground">
                 <Brain className="h-3.5 w-3.5 shrink-0 text-foreground/40" aria-hidden="true" />
-                {reasoningLabel}
+                <span className="min-w-0 truncate">{reasoningLabel}</span>
                 <ChevronDown className="brain-chevron h-3.5 w-3.5 shrink-0 text-foreground/35" aria-hidden="true" />
                 <button
                   type="button"
                   onClick={copyReasoning}
                   aria-label="复制思考过程"
                   title="复制思考过程"
-                  className="ml-1 flex h-7 w-7 items-center justify-center rounded-full text-foreground/40 transition-colors hover:bg-black/[0.06] hover:text-foreground/70 active:scale-95"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-foreground/40 transition-colors hover:bg-black/[0.06] hover:text-foreground/70 active:scale-95"
                 >
                   {reasoningCopied ? (
                     <Check className="h-3.5 w-3.5 text-ios-green" aria-hidden="true" />
@@ -183,7 +210,7 @@ function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProp
         {/* 空文本时用零宽空格撑住气泡高度，避免 streaming 首帧内容突跳。
             助理正文走 Markdown 渲染（表格/粗体/列表/代码块；图片直链转缩略图、
             行内代码弱化——罪状 3/9）；用户气泡保持纯文本原样。 */}
-        {displayText ? (
+        {thoughtOnly ? null : displayText ? (
           item.kind === "assistant" ? (
             <AgentMarkdown text={displayText} isStreaming={item.streaming} onSend={agentSend} />
           ) : (
@@ -218,6 +245,7 @@ function AgentMessageBubbleComponent({ item, sessionId }: AgentMessageBubbleProp
         ) : null}
         {/* 附件卡（罪状 1）：只在解析出附件时渲染，纯文本消息零开销。 */}
         {hasAttachments && <AgentAttachmentCards refs={userParsed.refs} sessionId={sessionId} />}
+        {libraryRefs.length > 0 && <LibraryRefBadges refs={libraryRefs} />}
         {/* 串流中的打字光标。纯视觉提示，屏读器宣告由 AgentChatPanel 的
             role="status" 区域负责。
             2026-09-20 修：仅在有「可读正文」时渲染——模型首个 delta 常常只是

@@ -1,4 +1,22 @@
 {
+  "library-manager": {
+    "requiredFields": [
+      "operations",
+      "changedIds",
+      "evidence",
+      "unresolved"
+    ],
+    "qcSignatureRequired": false
+  },
+  "growth": {
+    "requiredFields": [
+      "candidates",
+      "evidence",
+      "next",
+      "unresolved"
+    ],
+    "qcSignatureRequired": false
+  },
   "director3d": {
     "requiredFields": [
       "turntable",

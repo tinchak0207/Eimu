@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { authenticateImageUser } from "../billing/image-billing";
+import { getVerifiedLibraryIdentity } from "@/lib/library/verified-request";
 
 export interface ServerUserIdentity {
   id: number;
@@ -45,6 +46,8 @@ export type VerifiedUserResult =
  * requiredQuota 传 0：查看历史不该因为余额为零被拦在门外。
  */
 export async function requireVerifiedUser(req: NextRequest): Promise<VerifiedUserResult> {
+  const libraryIdentity = getVerifiedLibraryIdentity(req);
+  if (libraryIdentity) return { ok: true, user: libraryIdentity };
   const auth = await authenticateImageUser(req.headers, 0);
 
   if (!auth.ok) {

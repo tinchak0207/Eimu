@@ -38,7 +38,7 @@ const MAP_HEIGHT_MOBILE = 104;
 
 const MOBILE_MQ = "(max-width: 767px)";
 
-function nodeColor(status: CanvasNodeStatus | undefined): string {
+export function nodeColor(status: CanvasNodeStatus | undefined): string {
   switch (status) {
     case "success":
       return "rgba(52,199,89,0.75)";

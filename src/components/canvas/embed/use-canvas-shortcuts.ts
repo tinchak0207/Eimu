@@ -9,6 +9,8 @@ import type { CanvasConnection, CanvasNode, CanvasPosition } from "@/lib/canvas/
 import type { CreateMenuState, EditorState, MenuState, PortDragState } from "./embed-helpers";
 
 export interface UseCanvasShortcutsInput {
+  /** false＝画布当前不是用户面对的工作面（时间轴在前台）：全局快捷键与剪贴簿监听一律不挂，免得 Delete/Ctrl+Z 误伤画布节点。缺省 true。 */
+  enabled?: boolean;
   canvasStateRef: RefObject<UseCanvasChatReturn>;
   containerRef: RefObject<HTMLDivElement | null>;
   viewportSizeRef: RefObject<{ width: number; height: number }>;
@@ -68,9 +70,11 @@ export function useCanvasShortcuts({
   deleteSelected,
   importImageFiles,
   createNodeAt,
+  enabled = true,
 }: UseCanvasShortcutsInput) {
   // ── 键盘快捷键
   useEffect(() => {
+    if (!enabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -145,6 +149,7 @@ export function useCanvasShortcuts({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    enabled,
     clearSelection,
     copySelection,
     pasteClipboard,
@@ -171,6 +176,7 @@ export function useCanvasShortcuts({
 
   // ── A8：系统剪贴簿贴图/贴文字（画布容器有 hover/焦点语境时）
   useEffect(() => {
+    if (!enabled) return;
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
@@ -196,5 +202,5 @@ export function useCanvasShortcuts({
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [importImageFiles, createNodeAt, canvasStateRef, containerRef, viewportSizeRef, clipboardRef]);
+  }, [enabled, importImageFiles, createNodeAt, canvasStateRef, containerRef, viewportSizeRef, clipboardRef]);
 }

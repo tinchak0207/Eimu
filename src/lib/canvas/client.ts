@@ -6,7 +6,7 @@
 // 没登入时安静降级成纯本端画布，而不是在画布上弹一张挡路的错误卡。
 
 import { getStoredToken, getStoredUser } from "@/lib/accounts/new-api-client";
-import { LOCAL_TEST_MODE } from "../local-test-mode";
+import { LOCAL_TEST_MODE, LOCAL_TEST_USER_ID } from "../local-test-mode";
 import type { CanvasProject } from "./types";
 import { parseCanvasProjectSummaries, toCanvasProjectSummaryWire, type CanvasProjectSummaryWire } from "./project-summary";
 
@@ -37,7 +37,7 @@ export function authHeaders(): Record<string, string> | null {
   // resolveAgentCaller 在该模式下直接换 B 端 key，不验证这组头。
   // 缺这支 canvas 快照上行在本地测试会永远静默哑火。
   if (process.env.NODE_ENV !== "production" && LOCAL_TEST_MODE) {
-    return { Authorization: "Bearer local-test-token", "x-user-id": "0" };
+    return { Authorization: "Bearer local-test-token", "x-user-id": String(LOCAL_TEST_USER_ID) };
   }
   const token = getStoredToken();
   const userId = getStoredUser()?.id;

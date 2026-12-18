@@ -185,24 +185,42 @@ export function armMidturnStallTimer(state: SessionState): void {
         armMidturnStallTimer(cur)
         return
       }
-      // 2026-10-01 去重：清僵尸后撤零产出死尾（revertDeadTail 内部吞错，永不挡重投）。
-      clearZombieBusyRun(cur).catch(() => false).then(() => revertDeadTail(cur.opencodeSessionId)).then(() => fetch(`${OPENCODE_URL}/session/${cur.opencodeSessionId}/prompt_async`, {
-        method: "POST",
-        headers: opencodeHeaders(),
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10000),
-      }))
-        .then((res) => {
+      // 2026-10-01 去重：清僵尸后撤零产出死尾。
+      // 2026-11-30 修复（生产 journal 05:15:03 实锤）：此前忽略 revertDeadTail 的返回值，撤尾失败
+      // （revert HTTP 409）仍照送原始 prompt，opencode 把同一条用户消息再追加一遍——用户只发一次、
+      // 历史里却出现两条相同的 user 消息。现在撤尾失败只重布一次停滞哨、不重投，避免重复用户消息。
+      void (async () => {
+        await clearZombieBusyRun(cur).catch(() => false)
+        let reverted = false
+        try {
+          reverted = await revertDeadTail(cur.opencodeSessionId)
+        } catch {
+          // 撤尾异常＝无法确认旧尾巴已撤，同样按失败处理，避免重复用户消息。
+          reverted = false
+        }
+        if (!reverted) {
+          console.warn(`[gateway] R5-C midturn-stall: revert dead tail failed (409/不可撤)，跳过重投以免重复用户消息 — session=${cur.sessionId} gen=${gen}`)
+          // 能进第一咬即说明 turnHasActivity 为 true，重布后 90 秒走第二咬既有「如实收尾」话术。
+          if ((cur.turnGen ?? 0) === gen && !cur.turnAborted) armMidturnStallTimer(cur)
+          return
+        }
+        try {
+          const res = await fetch(`${OPENCODE_URL}/session/${cur.opencodeSessionId}/prompt_async`, {
+            method: "POST",
+            headers: opencodeHeaders(),
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(10000),
+          })
           if (!res.ok) throw new Error(`status ${res.status}`)
           console.log(`[gateway] R5-C midturn-stall: re-dispatch sent — session=${cur.sessionId} gen=${gen}`)
           stripStaleTurnTextFromReplay(cur)
           cur.turnLastFrameAt = Date.now()
           armMidturnStallTimer(cur) // 续盯第二轮判定
-        })
-        .catch((e: unknown) => {
+        } catch (e) {
           console.error(`[gateway] R5-C midturn-stall re-dispatch failed: session=${cur.sessionId}:`, e)
           armMidturnStallTimer(cur)
-        })
+        }
+      })()
       return
     }
     // ── 第二咬：重投后仍零帧——如实收尾 ──

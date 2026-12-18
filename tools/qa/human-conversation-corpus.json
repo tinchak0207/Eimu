@@ -1,5 +1,5 @@
 {
-  "rule": "每条 prompt 是生产会话里用户亲自发送的原文，按 opencode part 文本截到系统注入之前。禁止模型改写、缩短、变容易，也禁止用 runProject 夹具或自签 QC 代替。source.session 是当时的 opencode 会话 id 前缀。",
+  "rule": "每条 prompt 是生产会话里用户亲自发送的原文，按 opencode part 文本截到系统注入之前。禁止模型改写、缩短、变容易，也禁止用 runProject 夹具或自签 QC 代替。source.session 是当时的 opencode 会话 id 前缀。 本轮用户原话可用source.kind=current_user_request、session=null并保留original；真实运行SID单独记录，不伪造历史来源。",
   "scenes": [
     {
       "id": "quote-before-generate",
@@ -281,6 +281,47 @@
       "turns": [
         "这张图是什么风格？我想以后都按这个感觉出图 https://eimu.dev/showcase/showcase3.webp",
         "你还记得我想要什么出图风格吗？"
+      ]
+    },
+    {
+      "id": "library-manager-readonly-20261127",
+      "phase": "pre",
+      "spend": false,
+      "source": {
+        "kind": "current_user_request",
+        "session": null,
+        "original": "agent应该要被赋予能力可以接管，查看里面的所有功能。"
+      },
+      "turns": [
+        "agent应该要被赋予能力可以接管，查看里面的所有功能。\n\n【本轮上线只读验收上下文】请由主Agent自动委派资料库管家，实际查看当前已验证账号的资料库：分别列出资产包和卡、生成历史、作品项目、对话目录；各域有记录时读取第一条详情或转录，空目录如实说明。报告四个资料库工具的实际可用操作。这里只查询，不新建、分叉、删除、修改、公开分享或生成任何媒体，不触发付费请求。不要请我搬ID。完成读取后打开资料库资产面板，并等待真实客户端确认再说已打开。"
+      ]
+    },
+    {
+      "id": "timeline-v2-edit-20261129",
+      "phase": "post",
+      "spend": false,
+      "source": {
+        "kind": "current_user_request",
+        "session": null,
+        "original": "帮我建一条时间轴「海边 vlog」，加一个标题「夏日限定」和一条字幕「海风吹过的下午」，然后切到时间轴让我看看。"
+      },
+      "cap_note": "2026-11-29 时间轴工作面 P0：agent 新建 v2 时间线、加文字/字幕、聚焦时间轴。不生成任何媒体、不花钱。断言 timeline_v2_* 与 workspace_focus 工具、timeline.updated/workspace.focus 帧、网关里文档真有这两个片段。",
+      "turns": [
+        "帮我建一条时间轴「海边 vlog」，加一个标题「夏日限定」和一条字幕「海风吹过的下午」，然后切到时间轴让我看看。"
+      ]
+    },
+    {
+      "id": "timeline-v2-user-video-20261129",
+      "phase": "post",
+      "spend": false,
+      "source": {
+        "kind": "current_user_request",
+        "session": null,
+        "original": "这是我电脑里的一条片子，帮我剪一下：开头加个标题，配上字幕，节奏紧凑一点。"
+      },
+      "cap_note": "2026-11-29 暴君验收法：随便丢一条本机视频让 agent 剪，不提时间轴/子代理。要求 agent 自己切到时间轴工作面、派 editor 子代理、文档里放上这条视频素材。不花钱（不生成音乐/图片）。",
+      "turns": [
+        "这是我电脑里的一条片子，帮我剪一下：开头加个标题，配上字幕，节奏紧凑一点。"
       ]
     }
   ]

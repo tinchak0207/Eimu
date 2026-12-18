@@ -85,6 +85,7 @@ export function SplitLoginButton({ onGoogle, onGithub, onWechat, githubBusy }: S
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          data-auth-allow="login"
           aria-label="登录"
           className="group inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[linear-gradient(135deg,#e9f2ff_0%,#f2eaff_100%)] pl-4 pr-3 text-ios-footnote font-semibold text-[rgba(0,0,0,0.78)] ring-1 ring-inset ring-[rgba(120,120,255,0.22)] transition-[box-shadow,transform,color] duration-200 hover:text-black hover:ring-[rgba(120,120,255,0.42)] active:scale-[0.97] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(120,120,255,0.55)] data-[state=open]:ring-[rgba(120,120,255,0.5)]">
           登录
@@ -94,7 +95,7 @@ export function SplitLoginButton({ onGoogle, onGithub, onWechat, githubBusy }: S
           />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={8} className="min-w-[11rem]">
+      <DropdownMenuContent align="end" sideOffset={8} data-auth-allow="login" className="min-w-[11rem]">
         <DropdownMenuItem onSelect={onWechat} className="cursor-pointer gap-2.5">
           <span className="grid h-4 w-4 place-items-center rounded-full bg-[#07c160]">
             <WechatLogo className="h-2.5 w-2.5" />

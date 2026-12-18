@@ -1,8 +1,8 @@
-# Design System — Tinchak Image Studio
+# Design System — Eimu
 # Global Source of Truth
 
 ## Identity
-- **Product**: Commercial AI image generation SaaS (中转站)
+- **Product**: Eimu — Cursor of video · Vibe Directing（不用学提示词设计和分镜，现在你也是导演；全自动多阶段创作 Agent：研究→策划→多工具执行→独立评审→返工→可编辑成片交付）
 - **URL**: eimu.dev
 - **Stack**: Next.js 15, Tailwind CSS 3, shadcn/ui, TypeScript
 - **Target**: Non-technical users (小白), mobile-first

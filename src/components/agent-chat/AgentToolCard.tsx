@@ -265,6 +265,20 @@ export function toolDisplayName(tool: string): string {
 }
 
 /**
+ * 工具卡标题＝模型自己写的「现在在做什么」（args 里的 activity，网关排在摘要最前，
+ * 被截断也读得到）。没写才回落到按类型起的固定名。
+ */
+export function toolActivityLabel(argsSummary: string | undefined): string | undefined {
+  if (!argsSummary) return undefined;
+  const m = /^\s*\{\s*"activity"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(argsSummary);
+  if (!m) return undefined;
+  let v = m[1];
+  try { v = JSON.parse(`"${m[1]}"`) as string; } catch { /* 保留原样 */ }
+  v = v.replace(/\s+/g, " ").trim();
+  return v.length > 0 ? v.slice(0, 40) : undefined;
+}
+
+/**
  * 参数摘要的人话预览（F2）：只挑「人能读懂」的白名单栏位（子任务标签、
  * 命令、路径、关键词…），挑不到就回 undefined —— 默认渲染绝不把 raw JSON
  * 或半截 `{"async":false…` 端到用户面前。完整 JSON 收进展开抽屉。
@@ -322,7 +336,7 @@ function AgentToolCardComponent({ item, onAuthorize }: AgentToolCardProps) {
   const progress = running ? item.progress : undefined;
   const pct = progress ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
   // F2：默认渲染只有人话——人话标题；函数名与完整参数进展开抽屉。
-  const displayName = toolDisplayName(item.tool);
+  const displayName = toolActivityLabel(item.argsSummary) ?? toolDisplayName(item.tool);
   const ToolIcon = toolRowIcon(item.tool);
   const StatusIcon = status.Icon;
   // 授权三选一：按下后短转圈，防连点／防重复授权。
@@ -371,7 +385,7 @@ function AgentToolCardComponent({ item, onAuthorize }: AgentToolCardProps) {
     );
     if (api.toggle === undefined) {
       return (
-        <div className="flex min-h-11 w-full items-center gap-2 rounded-[12px] px-2 -mx-2">
+        <div className="agent-tool-row flex min-h-11 w-full items-center gap-2 rounded-[12px] px-2 -mx-2">
           {content}
         </div>
       );
@@ -382,7 +396,7 @@ function AgentToolCardComponent({ item, onAuthorize }: AgentToolCardProps) {
         onClick={api.toggle}
         aria-expanded={api.open}
         aria-controls={`agent-args-${item.id}-params`}
-        className="flex min-h-11 w-full cursor-pointer touch-manipulation items-center gap-2 rounded-[12px] px-2 -mx-2 text-left transition-colors hover:bg-white/55 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ios-blue/30 [-webkit-tap-highlight-color:transparent]"
+        className="agent-tool-row flex min-h-11 w-full cursor-pointer touch-manipulation items-center gap-2 rounded-[12px] px-2 -mx-2 text-left transition-colors hover:bg-white/55 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ios-blue/30 [-webkit-tap-highlight-color:transparent]"
       >
         {content}
       </button>

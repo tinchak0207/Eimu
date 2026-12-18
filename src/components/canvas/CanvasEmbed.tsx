@@ -41,7 +41,6 @@ import { CanvasImageEditorDialog, type CanvasImageEditMode, type CanvasImageEdit
 import { CanvasZoomControls } from "./CanvasZoomControls";
 import { CanvasShortcutsHelp } from "./CanvasShortcutsHelp";
 import { CanvasNodeCreateMenu } from "./CanvasNodeCreateMenu";
-import { CanvasLibraryPanel } from "./CanvasLibraryPanel";
 import { ProjectAssetLibraryPanel } from "@/components/assets/ProjectAssetLibraryPanel";
 // WS-审查（2026-09-24 能力建设）：资产／分镜审查面板 + 纯转换（批准状态一律经面板导出的纯函式组装，
 // 不在宿主重写第二份形状）。外部开启介面＝`openReviewPanel()` 派 CustomEvent，本档挂监听。
@@ -51,17 +50,24 @@ import {
   applyReplaceReference,
   buildAssetRegeneratePayload,
   reviewSummary,
+  exportAssetReviewCsv,
+  exportAssetReviewZip,
   type ReviewPanelKind,
   type ReviewPanelOpenDetail,
 } from "@/components/assets/AssetReviewPanel";
-import { ShotReviewPanel, reviewShotsFromNodes, shotApprovalFor } from "@/components/assets/ShotReviewPanel";
+import { ShotReviewPanel, reviewShotsFromNodes, shotApprovalFor, exportShotReviewCsv, exportShotReviewZip } from "@/components/assets/ShotReviewPanel";
+import { subscribeLibraryCanvasActions, type LibraryCanvasAction, type LibraryCanvasResult } from "@/lib/library/canvas-actions";
+import { getStoredUser } from "@/lib/accounts/new-api-client";
+import { imageHelpers } from "@/lib/media/image-helpers";
+import { listCharacterCards as readLibraryCharacterCards } from "@/lib/media/character-card-client";
+import { fetchCanvasProject, saveCanvasProject } from "@/lib/canvas/client";
 // 批准状态（路 1 落地的真源）：写入走 setApproval、分镜侧清洗走 shotApprovalFor（内部即 normalizeApprovalState）。
-import { setApproval } from "@/lib/media/character-cards";
+import { normalizeApprovalState, setApproval } from "@/lib/media/character-cards";
 import type { ApprovalState } from "@/lib/media/character-cards";
 import { DEFAULT_AGENT_SETTINGS, getAgentSettings } from "@/lib/agent/agent-chat-client";
 import type { AgentInteractionMode } from "@/lib/agent/agent-chat-client";
 import { DEFAULT_IMAGE_MODEL_ID } from "@/lib/generation-core/image-model-ids.js";
-import { LoraLibraryPanel, type SelectedLora } from "@/components/canvas-workstation/panels/LoraLibraryPanel";
+import { openLibrary } from "@/lib/library/library-store";
 import "@/components/canvas-workstation/panels/panels.css";
 import { cn } from "@/lib/utils";
 import { CULL_MARGIN_PX, ENTER_STAGGER_MS, buildAuthHeaders, fileToDataUrl, imageUrlOf } from "./embed/embed-helpers";
@@ -103,7 +109,7 @@ import { CanvasEmbedView } from "./embed/CanvasEmbedView";
 export type { CanvasEmbedProps } from "./embed/canvas-embed-props";
 
 
-export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expanded = false, onToggleExpand }: CanvasEmbedProps) {
+export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expanded = false, onToggleExpand, active = true }: CanvasEmbedProps) {
   // 效能 P0-1（2026-10-01）：每帧视口只活在本地，停手才回写宿主——宿主在 ImagePlayground 根，
   // 每帧 setState 等于整站重渲染。下游一律读这个 canvas（viewport/setViewport 是 live 版）。
   const live = useLiveViewport(hostCanvas.viewport, hostCanvas.setViewport);
@@ -147,20 +153,7 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
   // 面板行内 @ 引用的素材卡 id（与 panelRefIds 同级同生命周期；生成时收窄参考集）。
   const [panelEntityIds, setPanelEntityIds] = useState<string[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [libraryOpen, setLibraryOpen] = useState(false);
-  // LoRA 库（2026-08-27 自专业工作站迁入）：同款滑入面板，选中结果注入生成链路。
-  const [loraPanelOpen, setLoraPanelOpen] = useState(false);
-  const [selectedLora, setSelectedLora] = useState<SelectedLora | null>(null);
   const [elementListOpen, setElementListOpen] = useState(false);
-  // P2：角色/场景卡面板（左侧弹出，与历史画布/节点清单同模式）。
-  const [cardsOpen, setCardsOpen] = useState(false);
-  // G2（2026-09-16）：作品/剧集面板（同款左侧弹层；资料取自 hook 三栏出口 + nodes）。
-  const [creationFlowOpen, setCreationFlowOpen] = useState(false);
-  // REQ-B2 团队资产空间：项目资产库面板（右侧滑入，同资源库/角色卡同款弹层语汇）。
-  const [projectAssetsOpen, setProjectAssetsOpen] = useState(false);
-  // 登入态只在面板打开时读一次（buildAuthHeaders 读 cookie＋localStorage，放 render 里＝每帧一次）。
-  const isLoggedIn = useMemo(() => projectAssetsOpen && Boolean(buildAuthHeaders()), [projectAssetsOpen]);
-  const libraryLoggedIn = useMemo(() => libraryOpen && Boolean(buildAuthHeaders()), [libraryOpen]);
   // WS-审查（2026-09-24）：资产／分镜审查面板（null＝关）。两个面共用一颗画布工具列入口。
   const [reviewPanel, setReviewPanel] = useState<ReviewPanelKind | null>(null);
   // 缩略图预设收合（2026-09-27）：常驻会压住缩放条与右侧节点，入口在缩放胶囊。
@@ -529,11 +522,11 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
     setPanelRefIds,
     setPanelEntityIds,
     setSelectedIds,
-    selectedLora,
   });
 
   // ── 键盘快捷键 + 系统剪贴簿（A8）
   useCanvasShortcuts({
+    enabled: active,
     canvasStateRef,
     containerRef,
     viewportSizeRef,
@@ -663,7 +656,7 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
         setCreateMenu,
         pasteClipboard,
         setSelectedIds,
-        setLibraryOpen,
+        openInspiration: () => openLibrary("inspire"),
         setHelpOpen,
         setPromptPanelNodeId,
         handleRerun,
@@ -783,6 +776,8 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
       const state = canvasStateRef.current;
       const card = state.characterCards.find((c) => c.id === cardId);
       if (!card) return null;
+      const ownerId = getStoredUser()?.id;
+      const projectId = state.getProjectId();
       if (!card.prompt.trim()) {
         showError("这张资产没有描述，先补上描述再重新生成");
         return null;
@@ -798,6 +793,7 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
         );
         const image = images[0];
         if (!image?.url) return null;
+        if (getStoredUser()?.id !== ownerId || canvasStateRef.current.getProjectId() !== projectId) return null;
         const saved = await state.upsertCharacterCard(applyReplaceReference(card, referenceIndex, image.url));
         if (!saved) {
           // 图生了但没写回卡片＝不算成功（不谎报；原图未动，用户可重试）
@@ -819,10 +815,19 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
       const state = canvasStateRef.current;
       const card = state.characterCards.find((c) => c.id === cardId);
       if (!card) return false;
+      const ownerId = getStoredUser()?.id;
+      const projectId = state.getProjectId();
       try {
         const { dataUrl } = await fileToDataUrl(file);
+        if (getStoredUser()?.id !== ownerId || canvasStateRef.current.getProjectId() !== projectId) return false;
         const saved = await state.upsertCharacterCard(applyReplaceReference(card, referenceIndex, dataUrl));
         if (!saved) showError("上传成功但写回卡片失败，请重试");
+        // The store materializes data URLs into canonical blob URLs. Refresh via
+        // the existing card client so local state and read-back compare the same
+        // persisted reference, rather than an upload data URL against its blob URL.
+        if (saved && getStoredUser()?.id === ownerId && canvasStateRef.current.getProjectId() === projectId) {
+          await state.refreshCharacterCards();
+        }
         return saved;
       } catch (error) {
         showError(error instanceof Error ? error.message : "上传失败");
@@ -837,9 +842,10 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
     async (cardId: string, reason: string) => {
       const state = canvasStateRef.current;
       const card = state.characterCards.find((c) => c.id === cardId);
-      if (!card) return;
+      if (!card) return false;
       const saved = await state.upsertCharacterCard(setApproval(card, "rejected", { reason }));
       if (!saved) showError("驳回状态没写回卡片，请重试");
+      return saved;
     },
     [canvasStateRef, showError],
   );
@@ -848,13 +854,17 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
   const handleApproveAllAssets = useCallback(
     async (cardIds: readonly string[]) => {
       const state = canvasStateRef.current;
+      const ownerId = getStoredUser()?.id;
+      const projectId = state.getProjectId();
       let failed = 0;
       for (const id of cardIds) {
+        if (getStoredUser()?.id !== ownerId || canvasStateRef.current.getProjectId() !== projectId) { failed += 1; break; }
         const card = state.characterCards.find((c) => c.id === id);
-        if (!card) continue;
+        if (!card) { failed += 1; continue; }
         if (!(await state.upsertCharacterCard(setApproval(card, "approved")))) failed += 1;
       }
       if (failed > 0) showError(`${failed} 张资产的批准没写回，请重试`);
+      return failed === 0;
     },
     [canvasStateRef, showError],
   );
@@ -888,6 +898,156 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
     },
     [patchShotApproval],
   );
+
+  // The library host owns operation identity and durable ACK. This surface only
+  // claims the currently mounted owner/project, then reuses the actual UI handlers.
+  const libraryCanvasRuns = useRef(new Map<string, { signature: string; result: Promise<LibraryCanvasResult> }>());
+  useEffect(() => {
+    const matches = (action: LibraryCanvasAction) => getStoredUser()?.id === action.ownerId
+      && canvasStateRef.current.getProjectId() === action.projectId;
+    const rendered = () => new Promise<void>((resolve) => {
+      // Background documents may suspend RAF indefinitely. A paint is not a
+      // persistence receipt; yield to React without making ACK depend on visibility.
+      const fallback = setTimeout(resolve, 100);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(fallback); resolve(); }));
+    });
+    const perform = async (action: LibraryCanvasAction): Promise<LibraryCanvasResult> => {
+      if (!matches(action)) return { status: "unavailable", error: "目标项目未挂载或账号已切换" };
+      const p = action.params;
+      const ids = (single: unknown, many: unknown): string[] => {
+        const values = Array.isArray(many) ? many : typeof single === "string" ? [single] : [];
+        if (!values.length || values.length > 200 || values.some((id) => typeof id !== "string" || !id)) throw new Error("缺少有效目标ID");
+        return [...new Set(values as string[])];
+      };
+      const cardsNow = () => canvasStateRef.current.characterCards;
+      const shotsNow = () => reviewShotsFromNodes(canvasStateRef.current.nodes, { connections: canvasStateRef.current.connections });
+      let evidence: Record<string, unknown> = { projectId: action.projectId, operationId: action.operationId };
+      let check: (() => boolean) | undefined;
+      let persistCanvas = false;
+      if (action.action === "canvas_asset_approve" || action.action === "canvas_asset_reject") {
+        const selected = ids(p.cardId, p.cardIds);
+        if (selected.some((id) => !cardsNow().some((card) => card.id === id))) throw new Error("目标资产不在当前画布卡库");
+        const approved = action.action === "canvas_asset_approve";
+        if (!approved && (typeof p.reason !== "string" || !p.reason.trim())) throw new Error("退回必须有理由");
+        if (approved) {
+          if (!(await handleApproveAllAssets(selected))) return { status: "partial", evidence: { ...evidence, cardIds: selected }, error: "部分资产批准写回失败，请读回后处理失败项" };
+        } else for (const id of selected) {
+          if (!matches(action)) return { status: "unknown", error: "账号或项目已切换" };
+          if (!(await handleRejectAsset(id, String(p.reason)))) return { status: "partial", evidence: { ...evidence, cardIds: selected }, error: "资产退回写回失败，请读回后处理失败项" };
+        }
+        check = () => selected.every((id) => cardsNow().find((card) => card.id === id)?.approval?.status === (approved ? "approved" : "rejected"));
+        evidence = { ...evidence, cardIds: selected, approval: approved ? "approved" : "rejected" };
+      } else if (action.action === "canvas_asset_replace" || action.action === "canvas_asset_regenerate") {
+        const cardId = typeof p.cardId === "string" ? p.cardId : "";
+        const card = cardsNow().find((item) => item.id === cardId);
+        if (!card) throw new Error("目标资产不存在于当前画布");
+        if (!Number.isInteger(p.referenceIndex) || Number(p.referenceIndex) < 0 || Number(p.referenceIndex) > card.references.length) throw new Error("参考图片位置无效");
+        const index = p.referenceIndex;
+        if (!card || typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > card.references.length) throw new Error("目标卡或参考索引无效");
+        let url: string;
+        if (action.action === "canvas_asset_replace") {
+          if (typeof p.referenceUrl !== "string" || !/^(https:\/\/|data:image\/)/.test(p.referenceUrl)) throw new Error("替换需要已有用户公网图片或内嵌图片");
+          const headers = buildAuthHeaders();
+          if (!headers) throw new Error("登录已失效");
+          // Reuse the authenticated proxy: DNS/IP pinning, redirect validation,
+          // image MIME and size limits stay in the existing SSRF guard.
+          const response = p.referenceUrl.startsWith("data:image/")
+            ? await imageHelpers.fetchImageResponse(p.referenceUrl)
+            : await fetch(`/api/canvas/image-proxy?url=${encodeURIComponent(p.referenceUrl)}`, { headers, cache: "no-store" });
+          if (!response.ok) throw new Error("参考图片无法下载");
+          const blob = await response.blob();
+          if (!blob.type.startsWith("image/")) throw new Error("参考素材不是图片");
+          if (!matches(action)) return { status: "unavailable", error: "下载期间账号或项目已切换" };
+          const saved = await handleReplaceAsset(cardId, index, new File([blob], "library-reference", { type: blob.type }));
+          if (!saved) throw new Error("参考图片未写入");
+          await rendered();
+          url = cardsNow().find((item) => item.id === cardId)?.references[index]?.url ?? "";
+        } else {
+          // The gateway validates the current real generation authorization before
+          // this client action; this is the same charged handler as the UI button.
+          const result = await handleRegenerateAsset(cardId, index);
+          if (!result) return { status: "unknown", error: "重生成未确认交付，请查任务与原卡后再继续" };
+          url = result.url;
+          evidence = { ...evidence, ...result };
+        }
+        check = () => !!url && cardsNow().find((item) => item.id === cardId)?.references[index]?.url === url;
+        evidence = { ...evidence, cardId, referenceIndex: index };
+      } else if (action.action === "canvas_shot_approve" || action.action === "canvas_shot_reject") {
+        const selected = ids(p.shotId, p.shotIds);
+        if (selected.some((id) => !shotsNow().some((shot) => shot.id === id))) throw new Error("目标镜头不存在于当前画布");
+        const approved = action.action === "canvas_shot_approve";
+        if (!approved && (typeof p.reason !== "string" || !p.reason.trim())) throw new Error("退回必须有理由");
+        if (approved) handleApproveAllShots(selected); else for (const id of selected) handleRejectShot(id, String(p.reason));
+        check = () => selected.every((id) => canvasStateRef.current.nodes.find((node) => node.id === id)?.metadata?.approval?.status === (approved ? "approved" : "rejected"));
+        persistCanvas = true;
+        evidence = { ...evidence, shotIds: selected, approval: approved ? "approved" : "rejected" };
+      } else if (action.action === "canvas_mount_sync") {
+        const locked = Array.isArray(p.locked) ? p.locked : [];
+        const unlocked = Array.isArray(p.unlocked) ? p.unlocked : [];
+        if ([...locked, ...unlocked].some((id) => typeof id !== "string" || !id) || locked.length + unlocked.length > 200) throw new Error("副本ID无效");
+        await canvasStateRef.current.applyMountCopyChange({ locked, unlocked });
+        check = () => locked.every((id) => canvasStateRef.current.activeCardIds.includes(id)) && unlocked.every((id) => !canvasStateRef.current.activeCardIds.includes(id));
+        persistCanvas = true;
+        evidence = { ...evidence, locked, unlocked };
+      } else {
+        const asset = action.action === "canvas_assets_export";
+        const selected = Array.isArray(p.ids) ? ids(undefined, p.ids) : null;
+        const records = asset ? cardsNow() : shotsNow();
+        const filtered = selected ? records.filter((record) => selected.includes(record.id)) : records;
+        if (!filtered.length || (selected && filtered.length !== selected.length)) throw new Error("导出目标为空或不在当前画布");
+        if (p.format !== "csv" && p.format !== "zip") throw new Error("导出仅支持csv/zip");
+        if (p.format === "csv") {
+          if (asset) exportAssetReviewCsv(filtered as ReturnType<typeof cardsNow>);
+          else exportShotReviewCsv(filtered as ReturnType<typeof shotsNow>);
+          return { status: "completed", evidence: { ...evidence, status: "download_requested", format: "csv", count: filtered.length } };
+        }
+        const result = asset ? await exportAssetReviewZip(filtered as ReturnType<typeof cardsNow>) : await exportShotReviewZip(filtered as ReturnType<typeof shotsNow>);
+        if (!matches(action)) return { status: "unknown", error: "导出期间账号或项目已切换" };
+        return { status: result.exported === 0 ? "failed" : result.skipped > 0 ? "partial" : "completed", evidence: { ...evidence, status: "download_requested", format: "zip", ...result } };
+      }
+      await rendered();
+      if (!matches(action)) return { status: "unknown", error: "执行期间账号或项目已切换" };
+      if (check && !check()) return { status: "unknown", evidence, error: "处理器已调用，但当前状态尚未确认落地" };
+      if (action.action.startsWith("canvas_asset_")) {
+        const read = await readLibraryCharacterCards();
+        if (!read.ok || !read.data || !matches(action)) return { status: "unknown", evidence, error: "资产写回尚未读回确认" };
+        const affected = typeof p.cardId === "string" ? [p.cardId] : Array.isArray(p.cardIds) ? p.cardIds : [];
+        for (const id of affected) {
+          const local = cardsNow().find((card) => card.id === id);
+          const persisted = read.data.find((card) => card.id === id);
+          const reviewAction = action.action === "canvas_asset_approve" || action.action === "canvas_asset_reject";
+          const approvalMatches = reviewAction
+            ? persisted?.approval?.status === (action.action === "canvas_asset_approve" ? "approved" : "rejected")
+              && (action.action !== "canvas_asset_reject" || persisted.approval.reason === normalizeApprovalState({ status: "rejected", reason: p.reason })?.reason)
+            : local?.approval?.status === persisted?.approval?.status
+              && local?.approval?.decidedAt === persisted?.approval?.decidedAt
+              && local?.approval?.reason === persisted?.approval?.reason;
+          if (!local || !persisted || !approvalMatches || (!reviewAction && JSON.stringify(local.references) !== JSON.stringify(persisted.references))) {
+            return { status: "unknown", evidence: { ...evidence, cardId: id, localApproval: local?.approval ?? null, persistedApproval: persisted?.approval ?? null }, error: "资产本次修改与持久化读回尚不一致" };
+          }
+        }
+      }
+      if (persistCanvas) {
+        const snapshot = canvasStateRef.current.exportProject();
+        const saved = await saveCanvasProject(snapshot);
+        if (!saved.ok || !matches(action)) return { status: "unknown", evidence, error: "画布存档未确认" };
+        const read = await fetchCanvasProject(action.projectId);
+        if (!read.ok || !read.data) return { status: "unknown", evidence, error: "画布存档读回未确认" };
+        if (action.action === "canvas_mount_sync" && JSON.stringify(read.data.cardIds ?? []) !== JSON.stringify(snapshot.cardIds ?? [])) return { status: "unknown", evidence, error: "副本锁定集尚未读回一致" };
+        if (action.action.startsWith("canvas_shot_") && JSON.stringify(read.data.nodes.map((n) => [n.id, n.metadata?.approval])) !== JSON.stringify(snapshot.nodes.map((n) => [n.id, n.metadata?.approval]))) return { status: "unknown", evidence, error: "镜头批准状态尚未读回一致" };
+      }
+      return { status: "completed", evidence };
+    };
+    return subscribeLibraryCanvasActions(matches, (action) => {
+      const key = `${action.ownerId}:${action.projectId}:${action.operationId}`;
+      const signature = JSON.stringify([action.action, action.params]);
+      const prior = libraryCanvasRuns.current.get(key);
+      if (prior) return prior.signature === signature ? prior.result : Promise.resolve({ status: "failed", error: "同一操作ID不可改写动作参数" });
+      const result = perform(action).catch((error) => ({ status: "failed" as const, error: error instanceof Error ? error.message : "画布操作失败" }));
+      libraryCanvasRuns.current.set(key, { signature, result });
+      return result;
+    });
+  }, [canvasStateRef, handleApproveAllAssets, handleRejectAsset, handleRegenerateAsset, handleReplaceAsset, handleApproveAllShots, handleRejectShot]);
 
   // ── A8：拖档案入画布
   const handleDrop = useCallback(
@@ -992,17 +1152,17 @@ export function CanvasEmbed({ canvas: hostCanvas, height = "100%", onClose, expa
         canvasStateRef, reduceMotion, lod, allowEngineering, blend, stageSummaries, gatherOffsetMap, boardNodeIds, boardInputMap,
         visibleNodes, nodeById, childToParent, nodeScale, nodesRemountedRef, adjacentIds, highlightNodeId, pendingPath, gatherRaw, gatherEased,
         gatherLook, xray, focusStage, engineeringNodeId, setEngineeringNodeId, promptPanelNodeId, setPromptPanelNodeId, panelEntityIds, setPanelEntityIds,
-        historyOpen, setHistoryOpen, minimapOpen, setMinimapOpen, helpOpen, setHelpOpen, libraryOpen, setLibraryOpen,
-        loraPanelOpen, setLoraPanelOpen, selectedLora, setSelectedLora, cardsOpen, setCardsOpen, creationFlowOpen,
-        setCreationFlowOpen, projectAssetsOpen, setProjectAssetsOpen, elementListOpen, setElementListOpen, isLoggedIn,
-        libraryLoggedIn, reviewPanel, setReviewPanel, reviewShots, reviewPendingCount, interactionMode, menuItems,
+        historyOpen, setHistoryOpen, minimapOpen, setMinimapOpen, helpOpen, setHelpOpen,
+        elementListOpen, setElementListOpen, reviewPanel, setReviewPanel, reviewShots, reviewPendingCount, interactionMode, menuItems,
         handleContainerPointerMove, handleDrop, handleSelectStage, handleReviewStage, handleSelectLod, openEngineering,
         referenceCandidatesFor, entityCandidatesFor, shotEntityCardIdsFor, handleRerun, handleEditWorkflowNode,
-        handleRegenerateAsset, handleReplaceAsset, handleRejectAsset, handleApproveAllAssets, handleRejectShot,
+        handleRegenerateAsset, handleReplaceAsset,
+        handleRejectAsset: async (cardId, reason) => { await handleRejectAsset(cardId, reason); },
+        handleApproveAllAssets: async (cardIds) => { await handleApproveAllAssets(cardIds); },
+        handleRejectShot,
         handleApproveAllShots, handleEditorProduce, generateChildFromSource,
         titleEditRequest,
       }}
     />
   );
 }
-

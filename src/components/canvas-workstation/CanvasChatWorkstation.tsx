@@ -6,7 +6,13 @@ import dynamic from "next/dynamic";
 import { FolderKanban, MessageCircle } from "lucide-react";
 import type { UseCanvasChatReturn } from "@/hooks/use-canvas-chat";
 import { useIsNarrow } from "@/hooks/use-is-narrow";
+import { useLibraryState } from "@/hooks/use-library";
+import { LibraryOverlaySurface } from "@/components/library/LibraryOverlaySurface";
+import { setLibraryAvailable } from "@/lib/library/library-store";
 import { cn } from "@/lib/utils";
+import { useWorkspaceSurface } from "@/hooks/use-workspace-surface";
+import { useSessionHasTimeline } from "@/hooks/use-session-has-timeline";
+import { SurfaceSwitch } from "@/components/timeline/SurfaceSwitch";
 import { CHAT_PANEL_MAX_WIDTH, CHAT_PANEL_MIN_WIDTH, useChatPanel } from "./use-chat-panel";
 // 手机端项目侧栏的推入抽屉直接复用 MobileSidebar 那套轮子（scrim／panel／
 // mobile-sidebar-panel-in 动画／prefers-reduced-motion 分支），不新造 CSS。
@@ -20,6 +26,8 @@ const PROJECT_DRAWER_QUERY = "(max-width: 767px)";
 // CanvasEmbed 维持 dynamic 懒载入：它是画布工作站的天然 chunk 边界，
 // 只有 inCanvasWorkstation 为真（overlay 真的渲染）时才拉 chunk。
 const CanvasEmbed = dynamic(() => import("@/components/canvas/CanvasEmbed").then((m) => m.CanvasEmbed), { ssr: false });
+// 时间轴工作面：第一次切到时间轴才拉 chunk（PRD 3.4）。
+const TimelineSurface = dynamic(() => import("@/components/timeline/TimelineSurface").then((m) => m.TimelineSurface), { ssr: false });
 
 export interface CanvasChatWorkstationProps {
   /** ImagePlayground 的派生值：displayMode === "agent"。 */
@@ -42,6 +50,9 @@ export interface CanvasChatWorkstationProps {
    * 顶栏的「项目」入口钮也不出现。**可选**，不破坏既有呼叫端。
    */
   projectPanel?: (close: () => void) => ReactNode;
+  /** 时间轴工作面的会话与项目（2026-11-29）：缺省＝不出现工作面切换钮。 */
+  sessionId?: string | null;
+  projectId?: string | null;
 }
 
 /**
@@ -58,7 +69,18 @@ export function CanvasChatWorkstation({
   overlayContent,
   children,
   projectPanel,
+  sessionId = null,
+  projectId = null,
 }: CanvasChatWorkstationProps) {
+  // 工作面（画布/时间轴）二选一：画布与时间轴都常驻挂载、只切 display，
+  // 否则 CanvasEmbed 卸载会让 canvas.ops 自动执行堆队列（2026-10-11 画布空白事故同源）。
+  const ws = useWorkspaceSurface();
+  const onTimeline = ws.state.surface === "timeline";
+  const hasTimeline = useSessionHasTimeline(sessionId);
+  const [timelineMounted, setTimelineMounted] = useState(false);
+  useEffect(() => {
+    if (onTimeline) setTimelineMounted(true);
+  }, [onTimeline]);
   const { chatPanelState, setChatPanelState, chatPanelWidth, setChatPanelWidth, chatPanelDragRef, chatPanelRef, panelMode, setPanelMode } = useChatPanel();
 
   // 项目入口钮与抽屉（P0-W2）：
@@ -68,6 +90,13 @@ export function CanvasChatWorkstation({
   //    body），不塞进聊天面板。
   //  · 无论哪种形态，聊天内容都保持挂载（下方用 display:none 隐藏），AgentChatSurface
   //    不卸载＝SSE 会话／输入框内容／滚动位置零丢失；退出只切回 panelMode="chat"。
+  // 资料库只在助理工作站态可用（触发钮据此显隐）。
+  useEffect(() => {
+    setLibraryAvailable(inCanvasWorkstation);
+    return () => setLibraryAvailable(false);
+  }, [inCanvasWorkstation]);
+  const library = useLibraryState();
+  const libOpen = inCanvasWorkstation && library.activeTab !== null;
   const projectsNarrow = useIsNarrow(PROJECT_DRAWER_QUERY);
   const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
   // 项目面板只在工作站态（agent 面）有意义：入口钮本身也只长在 AgentChatSurface 顶栏。
@@ -336,9 +365,14 @@ export function CanvasChatWorkstation({
               overflow: hidden;
               margin: 0;
               border-radius: 1.875rem;
-              box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-              border: 1px solid oklch(0% 0 0 / 6%);
+              /* 2026-11-26 阴影不再在窄缝里叠成灰：边界靠 1px 描边＋顶缘内高光，投影只剩极淡一笔 */
+              box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+              border: 1px solid oklch(0% 0 0 / 7%);
               background: rgba(255, 255, 255, 0.56);
+            }
+            /* 桌面：页面底色压沉一点（冷灰），白卡才有「浮」的参照；手机沿用原底色 */
+            @media (min-width: 768px) {
+              html[data-ws-settled] body { background: #eef2f7; }
             }
             .canvas-chat-scroll-fill > :not(section.lg-card) { flex-shrink: 0; }
             @media (min-width: 768px) {
@@ -445,7 +479,27 @@ export function CanvasChatWorkstation({
               } as CSSProperties
             }
           >
-            {overlayContent ?? <CanvasEmbed canvas={canvasHost} expanded />}
+            {/* 模板卡在资料库打开时以 hidden 隐藏（不卸载 DOM），避免背景污染并支持秒开切回；画布态保持挂载。 */}
+            {/* 画布常驻挂载：切到时间轴只 invisible（保持版面尺寸，不 display:none），否则 canvas.ops 自动执行会堆队列。 */}
+            <div className={onTimeline ? "pointer-events-none invisible absolute inset-0 flex items-center justify-center" : "contents"} aria-hidden={onTimeline || undefined}>
+              {overlayContent ? (
+                <div className={libOpen ? "hidden" : "contents"}>{overlayContent}</div>
+              ) : (
+                <CanvasEmbed canvas={canvasHost} expanded active={!onTimeline} />
+              )}
+            </div>
+            {timelineMounted ? (
+              <div className={onTimeline ? "absolute inset-0" : "pointer-events-none invisible absolute inset-0"}>
+                <TimelineSurface sessionId={sessionId} projectId={projectId} visible={onTimeline} ws={ws} />
+              </div>
+            ) : null}
+            {sessionId && (hasTimeline || onTimeline) ? (
+              <div className="pointer-events-none absolute right-4 top-3 z-[5]">
+                <SurfaceSwitch surface={ws.state.surface} badge={ws.state.badge} onSwitch={ws.switchTo} />
+              </div>
+            ) : null}
+            {/* 资料库右侧玻璃面：画布舞台保持挂载，面板盖在上面。 */}
+            <LibraryOverlaySurface stageLabel={overlayContent ? "模板" : "画布"} />
           </div>
         </>
       )}

@@ -119,13 +119,33 @@ export type GenerationReceipt = {
   observed_at: number | null; downloaded_at: number | null; notified_at: number | null;
   created_at: number; updated_at: number; [key: string]: any
 }
-function decode(row: any): GenerationReceipt {
-  return { ...JSON.parse(row.data), ...row, data: undefined, artifacts: JSON.parse(row.artifacts), submitted_at: row.created_at,
-    url: JSON.parse(row.artifacts)[0]?.url }
+export function generationReceiptVersion(receipt: Pick<GenerationReceipt, "status" | "kind" | "artifacts"> & { requested_count?: number }): string {
+  return createHash("sha256").update(JSON.stringify({
+    status: receipt.status,
+    kind: receipt.kind,
+    artifacts: receipt.artifacts,
+    requested_count: receipt.requested_count || 1,
+  })).digest("hex")
 }
-export function generationReceipt(id: string): GenerationReceipt | undefined {
+function decode(row: any): GenerationReceipt {
+  const data = JSON.parse(row.data)
+  const artifacts = JSON.parse(row.artifacts)
+  return { ...data, ...row, data: undefined, artifacts, submitted_at: row.created_at, url: artifacts[0]?.url }
+}
+// 写回 data 时保留读取证据，公开回执不携带内部指纹。
+function publicReceipt(receipt: GenerationReceipt): GenerationReceipt {
+  delete receipt.version
+  delete receipt.observed_version
+  delete receipt.observed_consumer
+  return receipt
+}
+function storedReceipt(id: string): GenerationReceipt | undefined {
   const row = db().query("SELECT * FROM generation_receipts WHERE task_id=?").get(id)
   return row ? decode(row) : undefined
+}
+export function generationReceipt(id: string): GenerationReceipt | undefined {
+  const receipt = storedReceipt(id)
+  return receipt && publicReceipt(receipt)
 }
 export function registerGenerationReceipt(input: Record<string, any>): GenerationReceipt {
   const now = Date.now()
@@ -136,17 +156,17 @@ export function registerGenerationReceipt(input: Record<string, any>): Generatio
   return receipt
 }
 export function completeGenerationReceipt(id: string, status: string, artifacts: Array<{ url: string }>, extra: Record<string, any>): GenerationReceipt {
-  const row = generationReceipt(id)
+  const row = storedReceipt(id)
   if (!row) throw new Error("unregistered job")
   // 退款是已核实的财务终态；后续poll timeout/失败观察不能撤销退款或重新打开消费。
   // failed仍可由后来真实success/refund推进，queued进度ACK也不代替最终产物消费。
   // （b3c825d92 于 10-30 整树还原 4af310238 时被一并撤下，H17 原样拣回。）
-  if (row.status === "refunded" && status !== "refunded") return row
+  if (row.status === "refunded" && status !== "refunded") return publicReceipt(row)
   // 已取消同理：poller超时只是观察失败，不能把cancelled改写成failed并清掉已消费标记；真实退款/晚到成功仍可推进。
-  if (row.status === "cancelled" && status === "failed") return row
+  if (row.status === "cancelled" && status === "failed") return publicReceipt(row)
   if (status === "succeeded" && row.kind !== "message" && artifacts.length < (row.requested_count || 1)) throw new Error("authoritative batch is incomplete; retain task for recovery")
   // A previous failed observation must never hide a later real success.
-  if (row.status === "succeeded" && status !== "succeeded") return row
+  if (row.status === "succeeded" && status !== "succeeded") return publicReceipt(row)
   const changed = row.status !== status || JSON.stringify(row.artifacts) !== JSON.stringify(artifacts)
   // 2026-11-03 加固：平台轮询回包不带 cost_coins（image_get_result 传 body.cost_coins=undefined、poller 硬停不传），
   // 直接展开会把登记时工具算好的 cost_coins 覆盖成 undefined → JSON 丢键 → image.done cost=null。
@@ -172,10 +192,10 @@ export function generationReceipts(parentGw?: string, pendingOnly = false): Gene
   const rows = parentGw
     ? db().query("SELECT * FROM generation_receipts WHERE parent_gw=? ORDER BY created_at").all(parentGw)
     : db().query("SELECT * FROM generation_receipts ORDER BY created_at").all()
-  return rows.map(decode).filter((r) => !pendingOnly || (r.kind !== "message" && r.result_source !== "runtime_music" && r.status !== "succeeded" && r.status !== "refunded"))
+  return rows.map(row => publicReceipt(decode(row))).filter((r) => !pendingOnly || (r.kind !== "message" && r.result_source !== "runtime_music" && r.status !== "succeeded" && r.status !== "refunded"))
 }
 export function acknowledgeGeneration(id: string, stage: string, extra: Record<string, any>): void {
-  const row = generationReceipt(id)
+  const row = storedReceipt(id)
   if (!row) throw new Error("unregistered job")
   if (stage === "downloaded") {
     const list = Array.isArray(extra.artifact_urls) ? extra.artifact_urls : []
@@ -183,11 +203,49 @@ export function acknowledgeGeneration(id: string, stage: string, extra: Record<s
     if (!["succeeded", "failed", "refunded", "cancelled"].includes(row.status) || !row.artifacts.length || urls.size !== list.length || list.length !== row.artifacts.length || !row.artifacts.every((a) => urls.has(a.url)))
       throw new Error("download ACK must cover exactly every authoritative artifact")
   }
+  writeAcknowledgement(row, stage, extra)
+}
+function writeAcknowledgement(row: GenerationReceipt, stage: string, extra: Record<string, any>, checkedVersion?: string): void {
+  const consumer = stage === "observed" && typeof extra.consumed_by === "string" ? extra.consumed_by : undefined
+  const version = consumer ? checkedVersion ?? generationReceiptVersion(row) : undefined
+  if (consumer && row.observed_at && row.consumer_oc === consumer
+    && row.observed_consumer === consumer && row.observed_version === version) return
+  const now = Date.now()
+  const data = { ...row, ...extra,
+    ...(stage === "observed" && consumer ? { observed_consumer: consumer, observed_version: version } : {}),
+    artifacts: undefined }
   db().query(`UPDATE generation_receipts SET observed_at=COALESCE(observed_at,?),
     downloaded_at=CASE WHEN ? THEN COALESCE(downloaded_at,?) ELSE downloaded_at END,
     data=?,updated_at=? WHERE task_id=?`)
-    .run(Date.now(), stage === "downloaded" ? 1 : 0, Date.now(), JSON.stringify({ ...row, ...extra, artifacts: undefined }), Date.now(), id)
+    .run(now, stage === "downloaded" ? 1 : 0, now, JSON.stringify(data), now, row.task_id)
 }
+
+/** 每项独立提交。只确认列表读到的耐久版本，内存任务和已变化的任务都不移交。 */
+export function acknowledgeObservedGenerationBatch(
+  entries: Array<{ task_id: string; snapshot?: GenerationReceipt }>,
+  session: string, owner: { sessionId: string; opencodeSessionId: string }, direct: boolean,
+) {
+  return entries.map(({ task_id, snapshot }) => {
+    const result = { task_id, acknowledged: false, stage: "observed" as const }
+    if (!snapshot || snapshot.task_id !== task_id || snapshot.parent_gw !== owner.sessionId) return result
+    try {
+      const version = generationReceiptVersion(snapshot)
+      result.acknowledged = db().transaction(() => {
+        const row = storedReceipt(task_id)
+        if (!row || row.parent_gw !== owner.sessionId || generationReceiptVersion(row) !== version) return false
+        const currentConsumer = session === row.consumer_oc
+        if (!currentConsumer && !direct && generationParent(session)?.parent_gw !== owner.sessionId) return false
+        const actor = currentConsumer || session.startsWith("ses_") ? session : owner.opencodeSessionId
+        if (!actor) return false
+        if (actor !== row.consumer_oc) transferGeneration(task_id, actor)
+        writeAcknowledgement(actor === row.consumer_oc ? row : storedReceipt(task_id)!, "observed", { consumed_by: actor }, version)
+        return true
+      }).immediate()
+    } catch { /* 单项失败回滚，其他任务仍可确认。 */ }
+    return result
+  })
+}
+
 export function notifyGeneration(ids: string[]): void {
   const update = db().query("UPDATE generation_receipts SET notified_at=?,notify_count=COALESCE(notify_count,0)+1 WHERE task_id=?")
   db().transaction(() => { for (const id of ids) update.run(Date.now(), id) })()

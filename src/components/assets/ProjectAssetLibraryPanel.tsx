@@ -35,6 +35,8 @@ export interface ProjectAssetLibraryPanelProps {
    * 这是删掉挂用交互后「打了标签却要等下次卡库抓取才生效」的唯一补口。
    */
   onTagsChange?: () => void | Promise<void>;
+  /** 内嵌进资料库：去掉浮层定位与关闭钮，随宿主流式排版。 */
+  embedded?: boolean;
 }
 
 const VISIBILITY_KEY: Record<AssetVisibility, UiStringKey> = {
@@ -71,6 +73,7 @@ function useDebouncedValue(value: string, delayMs = 300): string {
 
 export function ProjectAssetLibraryPanel({
   open,
+  embedded = false,
   onClose,
   projectId,
   isLoggedIn = true,
@@ -208,12 +211,20 @@ export function ProjectAssetLibraryPanel({
   return (
     <div
       data-canvas-interactive
-      className="lg-sheet pointer-events-auto fixed z-[85] w-80 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-ios-2xl"
-      style={{
-        right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
-        top: "calc(3.5rem + env(safe-area-inset-top, 0px))",
-        maxHeight: "min(70dvh, 520px)",
-      }}
+      className={
+        embedded
+          ? "overflow-hidden rounded-[14px] bg-black/[0.04]"
+          : "lg-sheet pointer-events-auto fixed z-[85] w-80 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-ios-2xl"
+      }
+      style={
+        embedded
+          ? undefined
+          : {
+              right: "calc(0.75rem + env(safe-area-inset-right, 0px))",
+              top: "calc(3.5rem + env(safe-area-inset-top, 0px))",
+              maxHeight: "min(70dvh, 520px)",
+            }
+      }
     >
       <div className="flex items-start gap-2 border-b px-3 py-2.5">
         <div className="min-w-0 flex-1">
@@ -228,6 +239,7 @@ export function ProjectAssetLibraryPanel({
         >
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
         </button>
+        {embedded ? null : (
         <button
           type="button"
           aria-label={text("assets.close")}
@@ -236,6 +248,7 @@ export function ProjectAssetLibraryPanel({
         >
           <X className="h-3.5 w-3.5" />
         </button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2">

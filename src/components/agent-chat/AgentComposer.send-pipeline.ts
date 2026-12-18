@@ -1,5 +1,7 @@
 "use client";
 
+import { buildAssetRefsBlock, type AgentAssetRefPayload } from "@/lib/library/asset-ref";
+import { notifyLibraryUserSend } from "@/lib/library/library-store";
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { autoGrow, buildAttachmentBlock, computeCanSend, nextSendBusy, releaseUrls } from "./AgentComposer.attachments";
 import { SEND_HARD_TIMEOUT_MS } from "./AgentComposer.upload-limits";
@@ -8,6 +10,8 @@ import type { PendingAttachment } from "./AgentComposer.types";
 interface ComposerSendPipelineProps {
   attachments: PendingAttachment[];
   trimmed: string;
+  /** 资料库超级附件（随消息以 [ASSET_REFS_BLOCK] 上行）。 */
+  libraryRefs?: readonly AgentAssetRefPayload[];
   sending: boolean;
   sendingRef: RefObject<boolean>;
   externalSendPending: boolean;
@@ -54,7 +58,8 @@ export function useComposerSendPipeline(P: ComposerSendPipelineProps): {
   // 这些文件还没到 ready，既进不了本次的附件区块，也不该被随后的清空动作
   // 连带清掉（否则它们上传中的 promise 落地时会打在已从 state 里消失的 id 上，
   // patchAttachment 静默 no-op，等同于用户数据丢失）。
-  const canSend = computeCanSend(P.trimmed, readyRefs.length, P.attachments);
+  const libraryRefs = P.libraryRefs ?? [];
+  const canSend = computeCanSend(P.trimmed, readyRefs.length + libraryRefs.length, P.attachments);
 
   /*
    * 09-18「在途」的单一收敛点：输入区自己的送出锁（sendingRef）与面板喂进来的
@@ -97,11 +102,13 @@ export function useComposerSendPipeline(P: ComposerSendPipelineProps): {
     // 防御 state 更新与点击之间的竞态（React 批处理导致 attachments 快照
     // 与本次渲染看到的不完全一致时，不误清尚在途的项）。
     const sentAttachments = P.attachments.filter((a) => a.status === "ready");
-    const finalText = P.trimmed
+    const baseText = P.trimmed
       ? readyRefs.length > 0
         ? `${P.trimmed}\n${buildAttachmentBlock(readyRefs)}`
         : P.trimmed
       : buildAttachmentBlock(readyRefs).replace(/^\n+/, "");
+    // 资料库超级附件：结构化指针块跟在尾部（气泡渲染时摘成胶囊，Agent 读 JSON 即得指针）。
+    const finalText = `${baseText}${buildAssetRefsBlock(libraryRefs)}`.replace(/^\n+/, "");
     // 通过资格检查后立刻上锁，不等 re-render。
     P.sendingRef.current = true;
     P.setSending(true);
@@ -120,6 +127,8 @@ export function useComposerSendPipeline(P: ComposerSendPipelineProps): {
       unlockSend();
       return;
     }
+    // 超级附件随这一轮出去：清胶囊、借屏态自动退场回画布（PRD §2.2-2）。
+    if (libraryRefs.length > 0) notifyLibraryUserSend();
     P.setText("");
     // 清空文字后高度要跟着收回来，否则空框还占着刚才那几行。
     if (P.textareaRef.current) {
@@ -129,7 +138,7 @@ export function useComposerSendPipeline(P: ComposerSendPipelineProps): {
     const sentIds = new Set(sentAttachments.map((a) => a.id));
     sentAttachments.forEach(releaseUrls);
     P.setAttachments((prev) => prev.filter((a) => !sentIds.has(a.id)));
-  }, [canSend, P.trimmed, readyRefs, P.onSend, P.attachments, unlockSend, P.externalSendPending]);
+  }, [canSend, P.trimmed, readyRefs, libraryRefs, P.onSend, P.attachments, unlockSend, P.externalSendPending]);
 
   /**
    * D-24：把半句话接进输入框并把光标放到末尾——用户下一个动作就是继续打字。

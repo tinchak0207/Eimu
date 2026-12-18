@@ -318,6 +318,8 @@ export function bindCreativeProjectsAuth(userId: string | null, token: string | 
     if (userId) {
       writeOwnerKey(userId);
       cacheOwnerUserId = userId;
+      // The auth transition invalidates the mount request; load the new owner's index.
+      void refreshProjects();
     }
     return;
   }

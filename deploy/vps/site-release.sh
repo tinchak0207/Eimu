@@ -190,13 +190,15 @@ image_tag() {
 archive_path() { local t; t="$(image_tag)"; printf '%s/%s.tar.gz\n' "$STATE_DIR" "${t##*:}"; }
 
 # 与 gateway-release.sh drain_inflight_count 同三路只读判据（窗口 180s）；任何一路读不到 → ERR（fail-closed）。
+# 2026-11-30：opencode_streaming 排除 agent='compaction'——那是 opencode 自己的后台上下文压缩，没有任何客户端在等流，
+# 长会话（eventCounter 5 万+）会连环压缩把站点发布堵 15 分钟以上；站点容器不碰网关/opencode 进程，不会打断它。
 REMOTE_INFLIGHT_FN='
 site_inflight() {
   local hr="$1" now W=180000 a b c
   now=$(( $(date +%s) * 1000 ))
   a="$(sqlite3 -readonly -cmd ".timeout 3000" "$hr/state/sessions.db" "SELECT COUNT(*) FROM sessions WHERE json_extract(data,'"'"'\$.lastTurnActiveAt'"'"') > 0 AND ($now - json_extract(data,'"'"'\$.lastTurnActiveAt'"'"')) < $W;" 2>/dev/null || echo ERR)"
   b="$(sqlite3 -readonly -cmd ".timeout 3000" "$hr/state/sessions.db" "SELECT COUNT(*) FROM subagent_reworks;" 2>/dev/null || echo ERR)"
-  c="$(sqlite3 -readonly -cmd ".timeout 3000" "$hr/workspace/.local/share/opencode/opencode.db" "SELECT COUNT(*) FROM message WHERE json_extract(data,'"'"'\$.role'"'"')='"'"'assistant'"'"' AND json_extract(data,'"'"'\$.time.completed'"'"') IS NULL AND ($now - time_updated) < $W;" 2>/dev/null || echo ERR)"
+  c="$(sqlite3 -readonly -cmd ".timeout 3000" "$hr/workspace/.local/share/opencode/opencode.db" "SELECT COUNT(*) FROM message WHERE json_extract(data,'"'"'\$.role'"'"')='"'"'assistant'"'"' AND json_extract(data,'"'"'\$.time.completed'"'"') IS NULL AND COALESCE(json_extract(data,'"'"'\$.agent'"'"'),'"'"''"'"') <> '"'"'compaction'"'"' AND ($now - time_updated) < $W;" 2>/dev/null || echo ERR)"
   case "$a$b$c" in *[!0-9]*|"") echo "ERR (sessions=$a subagent_reworks=$b opencode_streaming=$c)";; *) echo "$((a+b+c)) (sessions=$a subagent_reworks=$b opencode_streaming=$c)";; esac
 }
 '
@@ -277,7 +279,7 @@ cmd_build() {
   fi
   df="$STATE_DIR/site.Dockerfile"
   # 与 2026-11-01 配方一致：builder 阶段内联非秘密的 NEXT_PUBLIC 站点地址，VERCEL=1 走 next.config 的跳 lint/tsc。
-  awk '{print} /^FROM node:22-alpine AS builder/{print "ENV VERCEL=1\nENV NEXT_PUBLIC_SITE_URL=https://eimu.dev\nENV NEXT_PUBLIC_APP_URL=https://www.eimu.dev"}' \
+  awk '{print} /^FROM node:22-alpine AS builder/{print "ENV VERCEL=1\nENV NEXT_PUBLIC_SITE_URL=https://www.eimu.dev\nENV NEXT_PUBLIC_APP_URL=https://www.eimu.dev"}' \
     "$dir/deploy/vps/Dockerfile" > "$df"
   grep -q '^ENV NEXT_PUBLIC_SITE_URL' "$df" || { rm -rf "$dir"; die "Dockerfile 里找不到 builder 阶段，配方需更新"; }
   t0=$(date +%s)

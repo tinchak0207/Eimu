@@ -79,7 +79,10 @@ test("the result column is the canvas alone, with no duplicated chrome", () => {
   // canvas-ws-overlay / CanvasEmbed / ImageDisplay 四条断言承载。
   assert.match(source, /inCanvasWorkstation = displayMode === "agent"/);
   assert.match(source, /canvas-ws-overlay/);
-  assert.match(source, /\{overlayContent \?\? <CanvasEmbed canvas=\{canvasHost\} expanded \/>\}/);
+  assert.match(
+    source,
+    /\{overlayContent \? \(\s*<div className=\{libOpen \? "hidden" : "contents"\}>\{overlayContent\}<\/div>\s*\) : \(\s*<CanvasEmbed canvas=\{canvasHost\} expanded \/>\s*\)\}/,
+  );
   assert.match(source, /<ImageDisplay/);
   // 2026-09-24 首秒零回缩：面板宽不再由 inline style 写 JS 值（旧断言钉的
   // { width: chatPanelWidth } ＝ 420→40vw 回缩元凶），改读 CSS 单一真相源。

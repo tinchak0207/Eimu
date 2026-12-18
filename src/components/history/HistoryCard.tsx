@@ -39,6 +39,8 @@ export interface HistoryCardProps {
    * 没有 prompt 就没东西可说，按钮不出现。
    */
   onOpenAgent?: (entry: HistoryEntry) => void;
+  /** 资料库半屏面板精简操作条：最多保留 4 颗核心按钮，避免窄卡溢出。 */
+  compactActions?: boolean;
 }
 
 /** 卡片上的小图标按钮。统一 32px 命中区、统一焦点环。 */
@@ -104,6 +106,7 @@ function HistoryCardComponent({
   onRerun,
   onRerunVariant,
   onShowLineage,
+  compactActions = false,
 }: HistoryCardProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -185,7 +188,7 @@ function HistoryCardComponent({
 
   return (
     <article
-      className={cn("hist-card hist-masonry-item group", selected && "is-selected")}
+      className={cn("hist-card hist-masonry-item group relative overflow-hidden", selected && "is-selected")}
       aria-label={promptText || model || "生成记录"}
     >
       <div
@@ -364,6 +367,11 @@ function HistoryCardComponent({
       {/* 悬停浮出的操作条（生成中不渲染：图还没出来，任何动作都无从谈起） */}
       {!inProgress && (
       <div className="hist-card-actions absolute right-3 top-3 z-20 flex gap-1.5">
+        {compactActions && onOpenAgent && (promptText.length > 0 || Boolean(src && !imageFailed) || isAudio) && (
+          <CardAction label="带入对话" onClick={() => onOpenAgent(entry)}>
+            <Bot className="h-3.5 w-3.5" />
+          </CardAction>
+        )}
         <CardAction
           label={entry.starred ? "取消收藏" : "收藏"}
           active={Boolean(entry.starred)}
@@ -377,7 +385,7 @@ function HistoryCardComponent({
             {downloadBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
           </CardAction>
         )}
-        {onReuse && entry.workflow && (
+        {!compactActions && onReuse && entry.workflow && (
           <CardAction label="用这套参数继续做图" onClick={() => onReuse(entry)}>
             <RotateCcw className="h-3.5 w-3.5" />
           </CardAction>
@@ -385,18 +393,18 @@ function HistoryCardComponent({
         {/* payload 级重跑两连：原样再来 N 组 / 微调后再批量。配方不完整
             （无 prompt 或非图像模型）时不可重跑——挂一颗按下去只会失败的
             按钮比不挂更糟。 */}
-        {onRerun && rerunnable && (
+        {!compactActions && onRerun && rerunnable && (
           <CardAction label="再来 N 组" onClick={() => onRerun(entry)}>
             <CopyPlus className="h-3.5 w-3.5" />
           </CardAction>
         )}
-        {onRerunVariant && rerunnable && (
+        {!compactActions && onRerunVariant && rerunnable && (
           <CardAction label="微调变体" onClick={() => onRerunVariant(entry)}>
             <SlidersHorizontal className="h-3.5 w-3.5" />
           </CardAction>
         )}
         {/* 存为资产：有可提取内容（prompt 或图）才出现；存成功置 disabled + 打勾（幂等）。 */}
-        {assetPayload && (
+        {!compactActions && assetPayload && (
           <CardAction
             label={assetSaved ? "已存为资产" : "存为资产"}
             active={assetSaved}
@@ -407,21 +415,21 @@ function HistoryCardComponent({
           </CardAction>
         )}
         {/* D-18：有 prompt 才有东西交接给助理；没有就不挂这颗按钮。 */}
-        {onOpenAgent && promptText.length > 0 && (
+        {!compactActions && onOpenAgent && promptText.length > 0 && (
           <CardAction label="交给 AI 助理继续做" onClick={() => onOpenAgent(entry)}>
             <Bot className="h-3.5 w-3.5" />
           </CardAction>
         )}
         {/* REQ-D1 溯源抽屉入口：所有历史卡都挂（来源不明的记录也要能进来看到
             「来源不明」这四个字，藏起来才是骗人）。 */}
-        {onShowLineage && (
+        {!compactActions && onShowLineage && (
           <CardAction label="溯源" onClick={() => onShowLineage(entry)}>
             <GitBranch className="h-3.5 w-3.5" />
           </CardAction>
         )}
         {/* 分享：有自己的成品才出现（视频/无图不挂）。默认不公开——点开对话框
             才建立记录，撤销即删记录。 */}
-        {shareableIndex >= 0 && (
+        {!compactActions && shareableIndex >= 0 && (
           <CardAction label="分享" onClick={() => setShareOpen(true)}>
             <Share2 className="h-3.5 w-3.5" />
           </CardAction>

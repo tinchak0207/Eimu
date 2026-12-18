@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs"
 import { noSpendBlockReason } from "./no-spend-gate.ts"
 import { join } from "node:path"
+import { createHash } from "node:crypto"
 import { guardExpertContent, musicFirstBlockReason, lyricsFirstBlockReason, albumPhaseBlockReason, albumReviewBlockReason, isMusicWorkVerdict, isLyricistWorkVerdict, isReviewWorkVerdict, lyricsUpstreamBlockReason, isReworkSpec, reworkLockDirective, quarantineSpec, routeExpertAuthoritative, syncDispatchEligible, classifyDispatchMeta, classifyDispatchGuards, workflowTemplateDirective, isPlanOnlyNoGenerationIntent, consumesResearchVerdict, renderResearchInjection, type ResearchInjectItem, JevDispatchGuards } from "./jev-gate"
 import { workflowService, workflowOwnerBySession } from "./workflow-gw"
 import { templatePlaceholderContent } from "./workflow-templates"
@@ -54,46 +55,55 @@ function readCompletedPredecessor(record: ResearchPredecessor): string | null {
  *
  * 2026-10-24 修碰撞：旧键只哈希 prompt 前 4000 字——模板化任务书（同一张 spec 模板 +
  * 不同的「第 N 首/角色 A」）前 4000 字逐字相同，两张不同任务书共用一次判定，第 N 首
- * 会拿到第 1 首的「是否写词/是否谱曲」。现在哈希整份 prompt（≤20000 字全量；超长取
- * 首 10000 + 尾 10000 + 长度），并把 label 一并入键。
+ * 会拿到第 1 首的「是否写词/是否谱曲」。超长任务书也必须包含中间部分，按完整内容区分。
  */
 const GUARD_CACHE_TTL_MS = 60_000
 const GUARD_CACHE_MAX_ENTRIES = 2000
 const guardCache = new Map<string, { at: number; guards: JevDispatchGuards }>()
+const dispatchReadFlights = new Map<string, Promise<JevDispatchGuards>>()
+const versionedFileCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; ino: number; text: string }>()
 
-function guardCacheKey(parentSessionId: string, label: string, prompt: string): string {
-  // FNV-1a 32 位：只求短且稳定，不追求抗碰撞（碰撞最坏＝复用一次同父 60 秒内的判定，
-  // 且键里已带父会话 id 与 label）。任务书超长时首尾各取 10000 字，避免只改中间却撞键。
-  const full = prompt ?? ""
-  const text = full.length <= 20000 ? full : `${full.slice(0, 10000)}\u0000${full.slice(-10000)}`
-  let hash = 0x811c9dc5
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
-  }
-  let labelHash = 0x811c9dc5
-  for (let i = 0; i < (label ?? "").length; i++) {
-    labelHash ^= (label ?? "").charCodeAt(i)
-    labelHash = Math.imul(labelHash, 0x01000193) >>> 0
-  }
-  return `${parentSessionId}:${labelHash.toString(16)}:${full.length}:${hash.toString(16)}`
+function dispatchReadFlight(key: string, task: () => Promise<JevDispatchGuards>): Promise<JevDispatchGuards> {
+  const existing = dispatchReadFlights.get(key)
+  if (existing) return existing
+  const flight = task().finally(() => {
+    if (dispatchReadFlights.get(key) === flight) dispatchReadFlights.delete(key)
+  })
+  dispatchReadFlights.set(key, flight)
+  return flight
 }
 
-async function classifyDispatchGuardsCached(parentSessionId: string, label: string, prompt: string): Promise<JevDispatchGuards> {
-  const key = guardCacheKey(parentSessionId, label, prompt)
+function contentFingerprint(...parts: string[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex")
+}
+
+function readVersionedStaticFile(path: string): string {
+  const stat = statSync(path)
+  const cached = versionedFileCache.get(path)
+  const { mtimeMs, ctimeMs, size, ino } = stat
+  if (cached && cached.mtimeMs === mtimeMs && cached.ctimeMs === ctimeMs && cached.size === size && cached.ino === ino) return cached.text
+  const text = readFileSync(path, "utf8")
+  versionedFileCache.set(path, { mtimeMs, ctimeMs, size, ino, text })
+  return text
+}
+
+async function classifyDispatchGuardsCached(scope: string | null, label: string, prompt: string): Promise<JevDispatchGuards> {
+  if (!scope) return classifyDispatchGuards(prompt)
+  const key = contentFingerprint(scope, label, prompt)
   const hit = guardCache.get(key)
   const now = Date.now()
   if (hit && now - hit.at <= GUARD_CACHE_TTL_MS) return hit.guards
-  const guards = await classifyDispatchGuards(prompt)
-  // 顺手清过期项，并给上限兜底（父会话多、任务书各不相同也不让本 Map 无界增长）。
-  for (const [k, v] of guardCache) if (now - v.at > GUARD_CACHE_TTL_MS) guardCache.delete(k)
-  while (guardCache.size >= GUARD_CACHE_MAX_ENTRIES) {
-    const oldest = guardCache.keys().next()
-    if (oldest.done) break
-    guardCache.delete(oldest.value)
-  }
-  guardCache.set(key, { at: now, guards })
-  return guards
+  return dispatchReadFlight(key, async () => {
+    const guards = await classifyDispatchGuards(prompt)
+    for (const [k, v] of guardCache) if (now - v.at > GUARD_CACHE_TTL_MS) guardCache.delete(k)
+    while (guardCache.size >= GUARD_CACHE_MAX_ENTRIES) {
+      const oldest = guardCache.keys().next()
+      if (oldest.done) break
+      guardCache.delete(oldest.value)
+    }
+    guardCache.set(key, { at: now, guards })
+    return guards
+  })
 }
 
 /** 专辑范围判据的近窗回退（见调用点 inAlbum）。10 分钟≈一次专辑策划到作词的正常跨度。 */
@@ -145,7 +155,7 @@ function deliveryHead(relPath: string): string {
   }
 }
 
-async function researchPredecessors(parent: any): Promise<{ records: ResearchPredecessor[]; available: boolean }> {
+async function researchPredecessors(parent: any, guardScope: string | null): Promise<{ records: ResearchPredecessor[]; available: boolean }> {
   const records = loadSessionDeliveries(parent.sessionId).filter((r) => readCompletedPredecessor(r) !== null)
   // 「已有足够研究」门槛固定 3，与并发上限无关（2026-10-27 并发默认不限后脱钩）。
   if (records.filter((r) => r.agent === "research").length >= 3 || records.some((r) => RESEARCH_PRECEDED_EXPERTS.includes(r.agent))) return { records, available: true }
@@ -171,7 +181,7 @@ async function researchPredecessors(parent: any): Promise<{ records: ResearchPre
         if (!input || typeof input.prompt !== "string") continue
         const record = { runId, agent: typeof input.expert === "string" ? input.expert : "", label: String(out.label ?? input.label ?? ""), relPath: `${SUBAGENT_OUTPUT_REL}/${file}` }
         if (readCompletedPredecessor(record) === null) continue
-        if (!record.agent && (await classifyDispatchGuardsCached(parent.sessionId, String(input.label ?? ""), input.prompt)).research === true) record.agent = "research"
+        if (!record.agent && (await classifyDispatchGuardsCached(guardScope && contentFingerprint(guardScope, "history", record.runId), String(input.label ?? ""), input.prompt)).research === true) record.agent = "research"
         if (record.agent !== "research" && !RESEARCH_PRECEDED_EXPERTS.includes(record.agent)) continue
         records.push(record)
         saveDelivery({ sessionId: parent.sessionId, ...record })
@@ -196,10 +206,10 @@ async function researchPredecessors(parent: any): Promise<{ records: ResearchPre
  * 由 research_first 那条闸（若被触发）自己决定是否 503。
  * 返回 null ＝ 没有任何可用研究正文（调用点据此零注入，输出与注入前逐字等价）。
  */
-async function buildResearchInjection(parent: any, label: string): Promise<ResearchInjectItem[] | null> {
+async function buildResearchInjection(parent: any, label: string, guardScope: string | null): Promise<ResearchInjectItem[] | null> {
   let prior: { records: ResearchPredecessor[]; available: boolean }
   try {
-    prior = await researchPredecessors(parent)
+    prior = await researchPredecessors(parent, guardScope)
   } catch (e) {
     console.log(`[gateway] research injection skipped (predecessor lookup failed): label="${label}" ${e instanceof Error ? e.message : String(e)}`)
     return null
@@ -228,6 +238,9 @@ async function buildResearchInjection(parent: any, label: string): Promise<Resea
   }
   return items.length ? items : null
 }
+
+/** 经营类席位（资料库、运营）：不是媒体创作，普通模式点名即生效，且不套创作前置闸与任务模板。 */
+const isOpsExpert = (id: string) => id === "library-manager" || id === "growth"
 
 /**
  * 该交付的完成时刻（「最近完成优先」排序用）。
@@ -371,6 +384,11 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
 
   // R8 修复片2（2026-09-10）＋刀3 权威化（2026-09-19）：Expert 路由。
   // 仅 beast_mode ON 时生效（OFF 时 expert 静默丢弃 = 零 OFF 回归）。
+  // 2026-11-29 例外补 editor（浏览器真会话实测）：默认设置（beast OFF）的账户请助理建时间轴时，
+  // 模型明确点了 expert=editor，却被 OFF 分支静默丢弃，落到通用子代理；而 timeline_v2_create/ops
+  // 只声明在 editor 席位（编排器与通用子代理只有 list）⇒ 任务必失败（「当前运行席位未获得这些
+  // 工具声明」）。与 lyricist/music/library-manager 同构：这些席位的工具面在别处都不存在，
+  // 点名就该生效；白名单校验、内容守卫与其余闸门照旧。
   // 刀3 教义（2026-09-19 立、2026-10-02 暴君修正）：「派谁」不是 LLM 的决策——
   //   ① expert 栏可省略：省略时 Jev 选域（高信心才派，否则通用子代理）；
   //   ② LLM 点名 expert＝最终裁决：Jev 高信心不同意只记 ROUTE_DISSENT，不改派
@@ -403,19 +421,24 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
   // 分支跑过之后（几十行以后）才有值 ⇒ OFF 下恒等于「没点名」，覆盖语义是死码。
   // 点名值以 body 原样为准，路由后的 expertId 只用于席位/工具面，不参与「这是不是写词」。
   const rawExpert = typeof body.expert === "string" ? body.expert.trim() : ""
+  // 兄弟代理可解析到同一个 parent；只共享同身份、同调用方、同轮的只读判定。
+  const guardScope = !isFork && parent.apiKey && parent.opencodeSessionId
+    ? contentFingerprint(parent.apiKey, parent.sessionId, parent.opencodeSessionId, body.sessionId,
+        requesterRun?.id ?? "", String(parent.turnGen ?? ""), rawExpert)
+    : null
   if (!isFork) {
-    dispatchGuards = await classifyDispatchGuardsCached(parent.sessionId, label, prompt)
+    dispatchGuards = await classifyDispatchGuardsCached(guardScope, label, prompt)
   }
   // 域判定（Jev 题 + 点名覆盖，见 jev-gate 的 isMusicWorkVerdict 等纯函数）。
   // P0 修复（2026-10-24 二审）：这里曾经把「写词在途」与「music 在途」两个值混用，
   // 导致专辑闸把「music 已经在跑」当成「词作者在跑」，合法并行谱曲被误拦。
   // 现在三个旗标各取自各自语义，下面每道门只读自己那一份。
-  const isMusicWork = isMusicWorkVerdict(rawExpert, dispatchGuards.isMusicWork)
-  const isLyricistWork = isLyricistWorkVerdict(rawExpert, dispatchGuards.isLyricistWork)
-  const isReviewWork = isReviewWorkVerdict(rawExpert, dispatchGuards.isReviewWork)
+  const isMusicWork = !isOpsExpert(rawExpert) && isMusicWorkVerdict(rawExpert, dispatchGuards.isMusicWork)
+  const isLyricistWork = !isOpsExpert(rawExpert) && isLyricistWorkVerdict(rawExpert, dispatchGuards.isLyricistWork)
+  const isReviewWork = !isOpsExpert(rawExpert) && isReviewWorkVerdict(rawExpert, dispatchGuards.isReviewWork)
   // 2026-10-24：本任务的素材是否必须建立在先前研究成果之上（决定是否注入研究正文、
   // 是否在本会话有研究在途时拦下）。点名为准 + Jev 判，零词表。
-  const consumesResearch = !isFork && consumesResearchVerdict(rawExpert, dispatchGuards.consumesResearch)
+  const consumesResearch = !isFork && !isOpsExpert(rawExpert) && consumesResearchVerdict(rawExpert, dispatchGuards.consumesResearch)
   // B（2026-10-24）：本专辑范围内的交付判据。交付簿跨轮累积，「上一轮的歌还在簿里」
   // 会让新专辑还没出曲就放行评审。收窄口径＝**本 turnGen**（同一轮内完成的研究/作词/
   // 谱曲才算本专辑的实体）；turnGen 取不到或子代理跨轮完成（异步 run 落在下一轮）时，
@@ -435,10 +458,10 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
   const lyricDeliveries = deliveryRows.filter((d) => d.agent === "lyricist" && d.contractOk && d.relPath)
   // 在途写词（先词后曲、专辑工序、歌词注入共用；同步内存查询，无额外成本）。
   const lyricsInFlight = (byParent.get(parent.sessionId) ?? []).some((r) => r.agent === "lyricist" && r.status === "running")
-  if (!isFork && (beastOn || rawExpert === "lyricist" || rawExpert === "music")) {
+  if (!isFork && (beastOn || rawExpert === "editor" || rawExpert === "lyricist" || rawExpert === "music" || isOpsExpert(rawExpert))) {
     let allowed: unknown
     try {
-      allowed = (JSON.parse(readFileSync(`${import.meta.dir}/expert/expert-ids.json`, "utf8")) as { experts?: unknown })?.experts
+      allowed = (JSON.parse(readVersionedStaticFile(`${import.meta.dir}/expert/expert-ids.json`)) as { experts?: unknown })?.experts
     } catch (e) {
       return Response.json(
         { ok: false, code: "expert_registry_unavailable", error: `expert 清单不可读（gateway/expert/expert-ids.json：${e instanceof Error ? e.message : String(e)}）` },
@@ -480,7 +503,7 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
     {
       const delivered = deliveredByParent.get(parent.sessionId) ?? []
       const musicInFlight = (byParent.get(parent.sessionId) ?? []).some((r) => r.agent === "music" && r.status === "running")
-      const reason = musicFirstBlockReason(
+      const reason = isOpsExpert(expertId) ? null : musicFirstBlockReason(
         prompt,
         expertId,
         {
@@ -559,7 +582,7 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
     }
     // 写词任务自己开不了工＝最荒谬的一种拦法。豁免由 Jev 的 isLyricistWork + 点名覆盖判
     // （OFF 下 expertId 为 ""，旧写法在这里判 expertId 等于不判）。
-    if (!isLyricistWork) {
+    if (!isLyricistWork && !isOpsExpert(expertId)) {
       const upstreamReason = lyricsUpstreamBlockReason(
         { lyricsDelivered: lyricDeliveries.length > 0, lyricistInFlight: lyricsInFlight },
         dispatchGuards.lyricsUpstream,
@@ -651,10 +674,10 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
   // 命中制作类（confidence≥0.8）即把骨架硬注入任务书头（先于军团模板），
   // 让「没人负责选模板」不再可能（事故：60s 百合 OP MV 裸跑＝无角色卡约束）。
   let researchTask = dispatchGuards.research === true
-  if (!isFork && expertId !== "lyricist") {
+  if (!isFork && expertId !== "lyricist" && !isOpsExpert(expertId)) {
     let templateInjected = false
     try {
-      const tpl = JSON.parse(readFileSync(`${import.meta.dir}/spec-templates.json`, "utf8")) as Record<string, string>
+      const tpl = JSON.parse(readVersionedStaticFile(`${import.meta.dir}/spec-templates.json`)) as Record<string, string>
       const meta = await classifyDispatchMeta(prompt)
       researchTask = researchTask || meta.specKey === "research"
       // 研究先行是创作前置，不能只靠模型读到规则后自觉执行。复用真实run及落盘，
@@ -666,7 +689,7 @@ export async function handleSubagentDispatch(req: Request): Promise<Response> {
       // playbook 提示词层，避免用户就要一首歌时被强制先派三路研究）。
       if (consumesResearch && !researchTask) {
         const runningResearch = (byParent.get(parent.sessionId) ?? []).filter((r) => r.researchTask && r.status === "running" && !r.stopped)
-        const prior = await researchPredecessors(parent)
+        const prior = await researchPredecessors(parent, guardScope)
         if (!prior.available) return Response.json({ ok: false, code: "research_evidence_unavailable", error: "已有研究/创作的同会话持久证据暂时读不到；请保留现有产物，待证据恢复后继续，不要重做研究。" }, { status: 503 })
         const research = prior.records.filter((r) => r.agent === "research" && (readCompletedPredecessor(r) ?? "").split("\n").some((line) => line.trim() && !/^\s*(?:[-*]\s*)?(?:https?:\/\/\S+|\[[^\]]*\]\(https?:\/\/[^)]+\))\s*$/.test(line)))
         const continuing = isReworkSpec(prompt, dispatchGuards.rework) && prior.records.some((r) => r.agent === expertId && readCompletedPredecessor(r) !== null)
@@ -826,7 +849,7 @@ ${JSON.stringify(inheritedCp.data, null, 2)}
   // - 放在兄弟名册之前，让下游先看到「结论」再看「还有谁在跑」；
   // - 正文块的隔离声明与逐份 quarantine 见 jev-gate renderResearchInjection。
   if (!isFork && consumesResearch) {
-    const items = await buildResearchInjection(parent, label)
+    const items = await buildResearchInjection(parent, label, guardScope)
     if (items) {
       const inj = renderResearchInjection(items)
       if (inj.text) {

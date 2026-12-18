@@ -1,0 +1,10 @@
+/* 资料库手机字级地板：与 mobile-sidebar.css 同一条规矩（≤639.98px，footnote/caption 一律 14px）。
+   作用域只限资料库面（data-library-surface），不影响别处。 */
+@media (max-width: 639.98px) {
+  [data-library-surface] .text-ios-footnote,
+  [data-library-surface] .text-ios-caption1,
+  [data-library-surface] .text-ios-caption2,
+  [data-library-surface] .style-chip {
+    font-size: 14px;
+  }
+}

@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef } from "react";
 import type { AgentChatState, AgentToolAuthScope } from "@/lib/agent/agent-chat-types";
 import { AgentMessageBubble } from "./AgentMessageBubble";
+import { cn } from "@/lib/utils";
 import { AgentToolCard } from "./AgentToolCard";
 import { AgentImageCard, type AgentImageCardProps } from "./AgentImageCard";
 import { Agent3DCard } from "./Agent3DCard";
@@ -86,13 +87,19 @@ function AgentTranscriptComponent({ items, imageActions, videoActions, audioActi
           case "user":
           case "assistant":
             return (
-              <li key={item.id} className="empty:hidden">
+              <li
+                key={item.id}
+                className={cn(
+                  "empty:hidden",
+                  item.kind === "assistant" && item.reasoning && (item.text.trim() ? "agent-thought-lead" : "agent-tool-item"),
+                )}
+              >
                 <AgentMessageBubble item={item} sessionId={sessionId} />
               </li>
             );
           case "tool":
             return (
-              <li key={item.id}>
+              <li key={item.id} className="agent-tool-item">
                 <AgentToolCard item={item} onAuthorize={onAuthorizeLocalFiles} />
               </li>
             );

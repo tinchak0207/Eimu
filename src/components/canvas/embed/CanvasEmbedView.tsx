@@ -30,15 +30,13 @@ import { CanvasImageEditorDialog } from "../CanvasImageEditorDialog";
 import { CanvasZoomControls } from "../CanvasZoomControls";
 import { CanvasShortcutsHelp } from "../CanvasShortcutsHelp";
 import { CanvasNodeCreateMenu } from "../CanvasNodeCreateMenu";
-import { CanvasLibraryPanel } from "../CanvasLibraryPanel";
-import { ProjectAssetLibraryPanel } from "@/components/assets/ProjectAssetLibraryPanel";
 import { AssetReviewPanel } from "@/components/assets/AssetReviewPanel";
 import { ShotReviewPanel } from "@/components/assets/ShotReviewPanel";
-import { LoraLibraryPanel } from "@/components/canvas-workstation/panels/LoraLibraryPanel";
 import { CanvasStageOverview } from "../CanvasStageOverview";
 import { CanvasBoardOverview } from "../CanvasBoardOverview";
 import { CanvasEngineeringPanel } from "../CanvasEngineeringPanel";
 import { CanvasEmbedOverlays } from "./CanvasEmbedOverlays";
+import { openLibrary } from "@/lib/library/library-store";
 
 interface CanvasEmbedViewProps {
   height: string;
@@ -85,22 +83,8 @@ interface CanvasEmbedViewProps {
   setMinimapOpen: Dispatch<SetStateAction<boolean>>;
   helpOpen: boolean;
   setHelpOpen: Dispatch<SetStateAction<boolean>>;
-  libraryOpen: boolean;
-  setLibraryOpen: Dispatch<SetStateAction<boolean>>;
-  loraPanelOpen: boolean;
-  setLoraPanelOpen: Dispatch<SetStateAction<boolean>>;
-  selectedLora: SelectedLora | null;
-  setSelectedLora: Dispatch<SetStateAction<SelectedLora | null>>;
-  cardsOpen: boolean;
-  setCardsOpen: Dispatch<SetStateAction<boolean>>;
-  creationFlowOpen: boolean;
-  setCreationFlowOpen: Dispatch<SetStateAction<boolean>>;
-  projectAssetsOpen: boolean;
-  setProjectAssetsOpen: Dispatch<SetStateAction<boolean>>;
   elementListOpen: boolean;
   setElementListOpen: Dispatch<SetStateAction<boolean>>;
-  isLoggedIn: boolean;
-  libraryLoggedIn: boolean;
   reviewPanel: ReviewPanelKind | null;
   setReviewPanel: Dispatch<SetStateAction<ReviewPanelKind | null>>;
   reviewShots: ReturnType<typeof reviewShotsFromNodes>;
@@ -136,9 +120,8 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
     boardNodeIds, boardInputMap, visibleNodes, nodeById, childToParent, nodeScale, nodesRemountedRef, adjacentIds, highlightNodeId,
     pendingPath, gatherRaw, gatherEased, gatherLook, xray, focusStage, engineeringNodeId, setEngineeringNodeId, promptPanelNodeId,
     setPromptPanelNodeId, panelEntityIds, setPanelEntityIds, historyOpen, setHistoryOpen, minimapOpen, setMinimapOpen,
-    helpOpen, setHelpOpen, libraryOpen, setLibraryOpen, loraPanelOpen, setLoraPanelOpen, selectedLora, setSelectedLora,
-    cardsOpen, setCardsOpen, creationFlowOpen, setCreationFlowOpen, projectAssetsOpen, setProjectAssetsOpen,
-    elementListOpen, setElementListOpen, isLoggedIn, libraryLoggedIn, reviewPanel, setReviewPanel, reviewShots,
+    helpOpen, setHelpOpen,
+    elementListOpen, setElementListOpen, reviewPanel, setReviewPanel, reviewShots,
     reviewPendingCount, interactionMode, menuItems, handleContainerPointerMove, handleDrop, handleSelectStage,
     handleReviewStage, handleSelectLod, openEngineering, referenceCandidatesFor, entityCandidatesFor,
     shotEntityCardIdsFor, handleRerun, handleEditWorkflowNode, handleRegenerateAsset, handleReplaceAsset,
@@ -277,7 +260,7 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
                 }
                 isGenerating={isGenerating}
                 onStopGenerate={stopGeneration}
-                onOpenPromptLibrary={() => setLibraryOpen(true)}
+                onOpenPromptLibrary={() => openLibrary("inspire")}
                 referenceCandidates={promptPanelNodeId === node.id ? referenceCandidatesFor(node.id) : undefined}
                 selectedReferenceIds={promptPanelNodeId === node.id ? panelRefIds : undefined}
                 onToggleReference={(refId) =>
@@ -459,53 +442,6 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
           >
             历史画布
           </button>
-          <button
-            type="button"
-            onClick={() => setLibraryOpen(true)}
-            aria-label="提示词库与素材"
-            className="ce-embed-bar-btn lg-float pointer-events-auto cursor-pointer rounded-full font-medium text-foreground/70 hover:bg-white hover:text-foreground active:bg-white aria-pressed:bg-ios-blue/10 aria-pressed:text-ios-blue aria-expanded:bg-ios-blue/10 aria-expanded:text-ios-blue"
-          >
-            资源库
-          </button>
-          {/* LoRA 库（2026-08-27 自专业工作站迁入）：与资源库同层入口 */}
-          <button
-            type="button"
-            onClick={() => setLoraPanelOpen(true)}
-            aria-label="LoRA 模型库"
-            className="ce-embed-bar-btn lg-float pointer-events-auto cursor-pointer rounded-full font-medium text-foreground/70 hover:bg-white hover:text-foreground active:bg-white aria-pressed:bg-ios-blue/10 aria-pressed:text-ios-blue aria-expanded:bg-ios-blue/10 aria-expanded:text-ios-blue"
-          >
-            LoRA{selectedLora ? " · 1" : ""}
-          </button>
-          {/* P2：角色/场景卡——badge 数字 = 当前锁定生效的卡数 */}
-          <button
-            type="button"
-            onClick={() => setCardsOpen((v) => !v)}
-            aria-pressed={cardsOpen}
-            aria-label="角色与场景卡"
-            className="ce-embed-bar-btn lg-float pointer-events-auto cursor-pointer rounded-full font-medium text-foreground/70 hover:bg-white hover:text-foreground active:bg-white aria-pressed:bg-ios-blue/10 aria-pressed:text-ios-blue aria-expanded:bg-ios-blue/10 aria-expanded:text-ios-blue"
-          >
-            角色卡{canvas.activeCardIds.length > 0 ? ` · ${canvas.activeCardIds.length}` : ""}
-          </button>
-          {/* REQ-B2 团队资产空间：项目资产库（资产包 + 资产卡的作用域/挂用/显式分享入口） */}
-          <button
-            type="button"
-            onClick={() => setProjectAssetsOpen((v) => !v)}
-            aria-pressed={projectAssetsOpen}
-            aria-label="项目资产库"
-            className="ce-embed-bar-btn lg-float pointer-events-auto cursor-pointer rounded-full font-medium text-foreground/70 hover:bg-white hover:text-foreground active:bg-white aria-pressed:bg-ios-blue/10 aria-pressed:text-ios-blue aria-expanded:bg-ios-blue/10 aria-expanded:text-ios-blue"
-          >
-            项目资产
-          </button>
-          {/* G2（2026-09-16）：作品/剧集——badge 数字 = 剧集数，当前步骤显示在面板内 */}
-          <button
-            type="button"
-            onClick={() => setCreationFlowOpen((v) => !v)}
-            aria-pressed={creationFlowOpen}
-            aria-label="作品与剧集"
-            className="ce-embed-bar-btn lg-float pointer-events-auto cursor-pointer rounded-full font-medium text-foreground/70 hover:bg-white hover:text-foreground active:bg-white aria-pressed:bg-ios-blue/10 aria-pressed:text-ios-blue aria-expanded:bg-ios-blue/10 aria-expanded:text-ios-blue"
-          >
-            作品{canvas.episodes.length > 0 ? ` · ${canvas.episodes.length} 集` : ""}
-          </button>
           {expanded && (
             <button
               type="button"
@@ -541,9 +477,6 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
           height={height}
           expanded={expanded}
           pendingOps={pendingOps}
-          cardsOpen={cardsOpen}
-          creationFlowOpen={creationFlowOpen}
-          onCloseCreationFlow={() => setCreationFlowOpen(false)}
           historyOpen={historyOpen}
           onCloseHistory={() => setHistoryOpen(false)}
           elementListOpen={elementListOpen}
@@ -591,16 +524,6 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
 
       {/* 快捷键帮助 / 资源库 / 图片编辑器（overflow 外层渲染） */}
       <CanvasShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
-      {/* REQ-B2：项目资产库（专案 id 由 hook 的 getProjectId 直读，未建号则面板显示空态） */}
-      {/* 2026-10-09：面板只剩「打项目标签／只看本项目标签」——打标签后靠 onTagsChange 重读卡库，
-          让打了本项目标签的资产当场进生成注入（旧挂用交互已删，不再锁副本进 cardIds）。 */}
-      <ProjectAssetLibraryPanel
-        open={projectAssetsOpen}
-        onClose={() => setProjectAssetsOpen(false)}
-        projectId={canvas.getProjectId()}
-        isLoggedIn={isLoggedIn}
-        onTagsChange={canvas.refreshCharacterCards}
-      />
       {/* WS-审查（2026-09-24）：资产／分镜审查面板（同一颗画布入口 + 步骤条的外开介面；
           决策 2：全自动档下这两个面板可看可改、不阻塞流程——面板本身不挡任何生成路径） */}
       <AssetReviewPanel
@@ -635,80 +558,6 @@ export function CanvasEmbedView({ P }: { P: CanvasEmbedViewProps }) {
         onApproveAll={handleApproveAllShots}
         onSwitchToAssets={() => setReviewPanel("asset")}
       />
-      <CanvasLibraryPanel
-        open={libraryOpen}
-        onClose={() => setLibraryOpen(false)}
-        onInsertText={(text, title) => {
-          const vp = canvasStateRef.current.viewport;
-          const center = {
-            x: (viewportSizeRef.current.width / 2 - vp.x) / vp.k,
-            y: (viewportSizeRef.current.height / 2 - vp.y) / vp.k,
-          };
-          createNodeAt("text", center, { content: text, title: title || "提示词" });
-        }}
-        onInsertImage={(url, title) => {
-          const vp = canvasStateRef.current.viewport;
-          const center = {
-            x: (viewportSizeRef.current.width / 2 - vp.x) / vp.k,
-            y: (viewportSizeRef.current.height / 2 - vp.y) / vp.k,
-          };
-          createNodeAt("image", center, { content: url, title: title || "素材" });
-        }}
-        onUsePrompt={
-          promptPanelNodeId
-            ? (prompt) => {
-                // 填进当前节点面板：写入节点 metadata 后重开面板（面板读 initialPrompt）。
-                const nid = promptPanelNodeId;
-                canvasStateRef.current.patchNodeMetadata(nid, { prompt, human_edited: humanStamp(nid, "prompt") }, { history: false });
-                setPromptPanelNodeId(null);
-                window.setTimeout(() => setPromptPanelNodeId(nid), 0);
-                setLibraryOpen(false);
-              }
-            : undefined
-        }
-        onApplyRecipeTemplate={
-          promptPanelNodeId
-            ? (config, label) => {
-                // 配方模板（2026-08-27 自专业工作站迁入）：六槽里的 prompt 填进当前
-                // 节点面板（与 onUsePrompt 同一写入路径）；模型槽在 agent 模式由
-                // agent 依参数回流处理，这里不越权切模型。
-                const nid = promptPanelNodeId;
-                if (typeof config.prompt === "string" && config.prompt.trim()) {
-                  canvasStateRef.current.patchNodeMetadata(nid, { prompt: config.prompt, human_edited: humanStamp(nid, "prompt") }, { history: false });
-                }
-                setPromptPanelNodeId(null);
-                window.setTimeout(() => setPromptPanelNodeId(nid), 0);
-                setLibraryOpen(false);
-                showError(`已套用配方「${label}」`);
-              }
-            : undefined
-        }
-        isLoggedIn={libraryLoggedIn}
-      />
-      {/* LoRA 库（2026-08-27 自专业工作站迁入）：同款右侧滑入面板，选中即注入生成 */}
-      {loraPanelOpen && (
-        <div
-          data-canvas-interactive
-          role="dialog"
-          aria-label="LoRA 模型库"
-          className="fixed bottom-0 right-0 top-0 z-[90] flex w-[min(400px,94vw)] flex-col lg-sheet overflow-y-auto"
-        >
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white/80 px-4 py-3 backdrop-blur">
-            <h2 className="text-sm font-semibold text-foreground">LoRA 模型库</h2>
-            <button
-              type="button"
-              onClick={() => setLoraPanelOpen(false)}
-              title="关闭"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-foreground/45 hover:bg-black/5"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="flex-1 p-4">
-            <LoraLibraryPanel value={selectedLora} onChange={setSelectedLora} />
-          </div>
-        </div>
-      )}
       {editor && editorUrl && editorNode && (
         <CanvasImageEditorDialog
           open

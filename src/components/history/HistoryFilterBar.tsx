@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Boxes, ChevronDown, FileJson, Filter, Image as ImageIcon, Music, Search, Sheet, Star, Video, Workflow, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { text } from "@/lib/ui-strings";
@@ -26,6 +26,10 @@ export interface HistoryFilterBarProps {
   onProjectChange?: (id: string | null) => void;
   /** 父级定位/伸缩（桌面端工具栏一行内的 order/flex/对齐）。 */
   className?: string;
+  /** 资料库半屏面板模式：始终上下两行排布（第一行搜索框，第二行横向筛选胶囊），不再被 lg:flex 挤出边界。 */
+  stacked?: boolean;
+  /** 当 stacked 为 true 时，渲染在第一行搜索框右侧的动作区（如「多选清理」）。 */
+  trailingSlot?: React.ReactNode;
 }
 
 /**
@@ -61,13 +65,38 @@ function Chip({
   );
 }
 
-export function HistoryFilterBar({ query, facets, stats, onExportCsv, onExportJson, onChange, projects, projectId, onProjectChange, className }: HistoryFilterBarProps) {
+export function HistoryFilterBar({ query, facets, stats, onExportCsv, onExportJson, onChange, projects, projectId, onProjectChange, className, stacked, trailingSlot }: HistoryFilterBarProps) {
   const [keyword, setKeyword] = useState(query.keyword ?? "");
   const [expanded, setExpanded] = useState(false);
   // 项目维度：可展开胶囊（项目数可能多，不把整份清单摊进主行）。
   const [projectOpen, setProjectOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const hasProjectDimension = onProjectChange !== undefined;
   const activeProject = (projects ?? []).find((project) => project.id === projectId) ?? null;
+
+  useEffect(() => {
+    if (!expanded && !projectOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setExpanded(false);
+        setProjectOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setExpanded(false);
+        setProjectOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [expanded, projectOpen]);
 
   // 外部（比如从 URL 恢复）改了关键词时同步到输入框。
   useEffect(() => {
@@ -148,62 +177,110 @@ export function HistoryFilterBar({ query, facets, stats, onExportCsv, onExportJs
 
   const hasAnyFilter = activeFilters > 0 || Boolean(query.keyword);
 
-  return (
-    <div className={cn("relative mb-4 space-y-3 lg:mb-0 lg:flex lg:items-center lg:gap-2.5 lg:space-y-0", className)}>
-      {/* 搜索与筛选合进同一容器：筛选圆钮内嵌在输入框右端，省一整行首屏空间 */}
-      <div className="relative flex items-center lg:order-2 lg:w-72 lg:shrink-0">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[rgba(0,0,0,0.44)]" />
-        <input
-          type="search"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="搜索提示词或模型…"
-          aria-label="搜索历史记录"
-          className="w-full rounded-ios-xl border-0 bg-[rgba(0,0,0,0.05)] py-2.5 pl-9 pr-20 text-ios-footnote text-[rgba(0,0,0,0.85)] placeholder:text-[rgba(0,0,0,0.46)] focus:outline-none focus:ring-2 focus:ring-ring/20 [background-image:none]"
-        />
-        {keyword && (
-          <button
-            type="button"
-            onClick={() => setKeyword("")}
-            aria-label="清除搜索"
-            className="absolute right-11 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[rgba(0,0,0,0.44)] transition-colors hover:bg-[rgba(0,0,0,0.06)] hover:text-[rgba(0,0,0,0.62)] focus:outline-none focus:ring-2 focus:ring-ring/20"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
-
-        {/* 抽屉里还有导出和统计，所以这个按钮永远显示，不按分面有无门控 */}
+  const searchBar = (
+    <div
+      className={
+        stacked
+          ? "relative flex min-w-0 flex-1 items-center"
+          : "relative flex items-center lg:order-2 lg:w-72 lg:shrink-0"
+      }
+    >
+      <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[rgba(0,0,0,0.44)]" />
+      <input
+        type="search"
+        value={keyword}
+        onChange={(event) => setKeyword(event.target.value)}
+        placeholder="搜索提示词或模型…"
+        aria-label="搜索历史记录"
+        className={
+          stacked
+            ? "h-10 w-full rounded-full border-0 bg-[rgba(120,120,128,0.08)] pl-9 pr-20 text-ios-footnote text-[rgba(0,0,0,0.85)] placeholder:text-[rgba(0,0,0,0.46)] focus:outline-none focus:ring-2 focus:ring-ring/20 [background-image:none]"
+            : "w-full rounded-ios-xl border-0 bg-[rgba(0,0,0,0.05)] py-2.5 pl-9 pr-20 text-ios-footnote text-[rgba(0,0,0,0.85)] placeholder:text-[rgba(0,0,0,0.46)] focus:outline-none focus:ring-2 focus:ring-ring/20 [background-image:none]"
+        }
+      />
+      {keyword && (
         <button
           type="button"
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-          aria-label="更多筛选"
-          className={cn(
-            "absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full",
-            "transition-all duration-200",
-            "focus:outline-none focus:ring-2 focus:ring-ring/20",
-            expanded || activeFilters
-              ? "bg-ios-blue/[0.12] text-ios-blue"
-              : "bg-[rgba(0,0,0,0.05)] text-[rgba(0,0,0,0.62)] hover:bg-[rgba(0,0,0,0.09)]",
-          )}
+          onClick={() => setKeyword("")}
+          aria-label="清除搜索"
+          className="absolute right-11 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[rgba(0,0,0,0.44)] transition-colors hover:bg-[rgba(0,0,0,0.06)] hover:text-[rgba(0,0,0,0.62)] focus:outline-none focus:ring-2 focus:ring-ring/20"
         >
-          <Filter className="h-3.5 w-3.5" />
-          {activeFilters > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-ios-blue/[0.12] px-1 text-ios-caption2 font-medium tabular-nums text-ios-blue">
-              {activeFilters}
-            </span>
-          )}
+          <X className="h-3 w-3" />
         </button>
-      </div>
+      )}
+
+      {/* 抽屉里还有导出和统计，所以这个按钮永远显示，不按分面有无门控 */}
+      <button
+        type="button"
+        onClick={() =>
+          setExpanded((value) => {
+            if (!value) setProjectOpen(false);
+            return !value;
+          })
+        }
+        aria-expanded={expanded}
+        aria-label="更多筛选"
+        className={cn(
+          "absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full",
+          "transition-all duration-200",
+          "focus:outline-none focus:ring-2 focus:ring-ring/20",
+          expanded || activeFilters
+            ? "bg-ios-blue/[0.12] text-ios-blue"
+            : "bg-[rgba(0,0,0,0.05)] text-[rgba(0,0,0,0.62)] hover:bg-[rgba(0,0,0,0.09)]",
+        )}
+      >
+        <Filter className="h-3.5 w-3.5" />
+        {activeFilters > 0 && (
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-ios-blue/[0.12] px-1 text-ios-caption2 font-medium tabular-nums text-ios-blue">
+            {activeFilters}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        stacked
+          ? "relative space-y-2.5"
+          : "relative mb-4 space-y-3 lg:mb-0 lg:flex lg:items-center lg:gap-2.5 lg:space-y-0",
+        className,
+      )}
+    >
+      {/* 搜索与筛选合进同一容器：筛选圆钮内嵌在输入框右端，省一整行首屏空间 */}
+      {stacked ? (
+        <div className="flex items-center gap-2">
+          {searchBar}
+          {trailingSlot}
+        </div>
+      ) : (
+        searchBar
+      )}
 
       {/* 常用开关：一行横滑，手机上不折行把首屏再压高一层 */}
-      <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:px-0 lg:order-1 lg:shrink-0">
+      <div
+        className={
+          stacked
+            ? "flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            : "-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:px-0 lg:order-1 lg:shrink-0"
+        }
+      >
         <Chip active={!query.starredOnly && !query.withImageOnly && !query.entryKind} onClick={() => onChange({})}>
           全部
         </Chip>
         {/* 项目维度：与同档 Chip 同族；项目多时收进可展开面板（不摊平主行）。 */}
         {hasProjectDimension && (
-          <Chip active={Boolean(projectId)} onClick={() => setProjectOpen((value) => !value)}>
+          <Chip
+            active={Boolean(projectId)}
+            onClick={() =>
+              setProjectOpen((value) => {
+                if (!value) setExpanded(false);
+                return !value;
+              })
+            }
+          >
             {projectId ? activeProject?.title ?? text("history.project.label") : text("history.project.all")}
             <ChevronDown className="h-3.5 w-3.5" />
           </Chip>
@@ -250,7 +327,13 @@ export function HistoryFilterBar({ query, facets, stats, onExportCsv, onExportJs
 
       {/* 项目选择面板：移动端在流内展开，桌面端与分面抽屉同款（右对齐悬浮在工具栏下方）。 */}
       {hasProjectDimension && projectOpen && (
-        <div className="space-y-2 rounded-ios-2xl bg-[rgba(0,0,0,0.025)] p-3 lg:absolute lg:right-0 lg:top-full lg:z-30 lg:mt-2 lg:w-80 lg:lg-sheet">
+        <div
+          className={
+            stacked
+              ? "lg-sheet absolute right-0 top-[calc(2.5rem+0.375rem)] z-30 w-80 max-w-[calc(100vw-2rem)] space-y-2 rounded-[18px] p-3.5"
+              : "space-y-2 rounded-ios-2xl bg-[rgba(0,0,0,0.025)] p-3 lg:absolute lg:right-0 lg:top-full lg:z-30 lg:mt-2 lg:w-80 lg:lg-sheet"
+          }
+        >
           <p className="text-ios-caption1 font-medium text-[rgba(0,0,0,0.58)]">{text("history.project.label")}</p>
           <div className="flex flex-wrap gap-1.5">
             <Chip
@@ -283,7 +366,13 @@ export function HistoryFilterBar({ query, facets, stats, onExportCsv, onExportJs
 
       {/* 分面筛选 */}
       {expanded && facets && (
-        <div className="space-y-2.5 rounded-ios-2xl bg-[rgba(0,0,0,0.025)] p-3 lg:absolute lg:right-0 lg:top-full lg:z-30 lg:mt-2 lg:w-80 lg:lg-sheet">
+        <div
+          className={
+            stacked
+              ? "lg-sheet absolute right-0 top-[calc(2.5rem+0.375rem)] z-30 w-80 max-w-[calc(100vw-2rem)] space-y-2.5 rounded-[18px] p-3.5"
+              : "space-y-2.5 rounded-ios-2xl bg-[rgba(0,0,0,0.025)] p-3 lg:absolute lg:right-0 lg:top-full lg:z-30 lg:mt-2 lg:w-80 lg:lg-sheet"
+          }
+        >
           {facets.models.length > 1 && (
             <div>
               <p className="mb-1.5 text-ios-caption1 font-medium text-[rgba(0,0,0,0.58)]">模型</p>

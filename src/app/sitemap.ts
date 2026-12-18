@@ -16,7 +16,7 @@ import { getSiteUrl } from "@/lib/site-url";
 //
 // 同日 SEO 重构：102 个 `<行业>-<n>` 模板门页移出 sitemap（已 301 到行业枢纽），
 // 补进 /use-cases 总索引、17 个行业枢纽、/workflows 与 8 个产线落地页。
-const CONTENT_UPDATED = new Date("2026-09-27");
+const CONTENT_UPDATED = new Date("2026-11-27");
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const siteUrl = await getSiteUrl();
@@ -36,6 +36,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     "workflow",
     "history",
     "billing",
+    "director",
+    "works",
     "mcp",
     "api",
   ].map((slug) => ({

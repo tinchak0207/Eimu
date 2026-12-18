@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import * as React from "react";
-import { getSiteUrlFromEnv } from "@/lib/site-url";
+import { API_ORIGIN, getSiteUrlFromEnv } from "@/lib/site-url";
 
 // 与 src/app/docs/DocsShell.tsx 的 CodeBlock / InlineCode 逐字一致（同类样式、同 token）。
 // 该档没有 import React，tsx 的 classic JSX 转译下无法被 renderToStaticMarkup 真渲染；
@@ -18,8 +18,8 @@ function InlineCode({ children }: { children: React.ReactNode }) {
 }
 
 const SITE_URL = getSiteUrlFromEnv();
-const MCP_ENDPOINT = `${SITE_URL}/api/mcp`;
-const WELL_KNOWN_URL = `${SITE_URL}/.well-known/oauth-protected-resource`;
+const MCP_ENDPOINT = `${API_ORIGIN}/api/mcp`;
+const WELL_KNOWN_URL = `${API_ORIGIN}/.well-known/oauth-protected-resource`;
 const PLUGIN_URL = `${SITE_URL}/plugin/eimu-plugin.tar.gz`;
 const PLUGIN_README_URL = `${SITE_URL}/plugin/eimu/README.md`;
 const KEY_PLACEHOLDER = "sk-biz-你的密钥";

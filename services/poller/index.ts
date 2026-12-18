@@ -51,6 +51,7 @@ try {
 type TaskKind = "image" | "video";
 
 interface PendingTask {
+  result_source?: string;
   task_id: string;
   session_id: string;
   kind: TaskKind;
@@ -143,6 +144,7 @@ const bucket = new TokenBucket();
 const pendingTasks = new Map<string, PendingTask>();
 
 function registerTask(p: {
+  result_source?: string;
   task_id: string;
   session_id: string;
   kind: TaskKind;
@@ -158,6 +160,7 @@ function registerTask(p: {
   // 不再无限 backoff 把节点晾在「生成中」。
   const lifetimeMin = p.kind === "video" ? 30 : 12;
   pendingTasks.set(p.task_id, {
+    result_source: p.result_source,
     task_id: p.task_id,
     session_id: p.session_id,
     kind: p.kind,
@@ -254,15 +257,18 @@ async function pollTask(task: PendingTask): Promise<PollResult> {
   // pollPathFor 回传的是公开域形状的 `/v1/images/<id>`（见 media-endpoints.ts:41-44），
   // PLATFORM_API_BASE 已含 `/image-control/api/v1`，故剥掉多余的 `/v1` 前缀，
   // 拼出 `/image-control/api/v1/images/<id>`（= Vercel 对 /v1/* 的改写目标，同一后端）。
-  const url = `${PLATFORM_API_BASE}${pollPathFor(task.kind, task.task_id).replace(/^\/v1/, "")}`;
+  const operationId = task.result_source?.startsWith("library_history_rerun:") ? task.result_source.slice("library_history_rerun:".length) : null;
+  const url = operationId ? `${(process.env.EIMU_SITE_BASE || "https://image.tinchak0207.xyz").replace(/\/+$/, "")}/api/biz/library/history` : `${PLATFORM_API_BASE}${pollPathFor(task.kind, task.task_id).replace(/^\/v1/, "")}`;
 
   let res: Response;
   try {
     res = await fetch(url, {
+      ...(operationId ? { method: "POST", body: JSON.stringify({ action: "task_status", taskId: task.task_id, operationId }) } : {}),
       signal: AbortSignal.timeout(15000),
       headers: {
         Authorization: `Bearer ${task.api_key}`,
         Accept: "application/json",
+        ...(operationId ? { "Content-Type": "application/json" } : {}),
       },
     });
   } catch (err) {
@@ -414,7 +420,7 @@ async function recoverPending(): Promise<void> {
       const credentialSession = receipt.credential_session_id || receipt.producer_oc;
       const api_key = await resolveKey(credentialSession);
       registerTask({ task_id: receipt.task_id, session_id: receipt.producer_oc, kind: receipt.kind,
-        api_key, model: receipt.model, cost_coins: receipt.cost_coins, created_at: receipt.created_at });
+        api_key, model: receipt.model, cost_coins: receipt.cost_coins, created_at: receipt.created_at, result_source: receipt.result_source });
       pendingTasks.get(receipt.task_id)!.deadline_at = receipt.created_at + (receipt.kind === "video" ? 30 : 12) * 60000;
       if (["failed", "refunded", "cancelled"].includes(receipt.status)) {
         pendingTasks.get(receipt.task_id)!.next_attempt_at = Date.now() + LATE_RECONCILE_INTERVAL_MS;
@@ -535,6 +541,7 @@ const server = serve({
           // so without this image.done would ship cost: null and the frontend
           // could never show what the user was charged.
           cost_coins?: number;
+          result_source?: string;
         };
         if (!body.task_id || !body.session_id) {
           return Response.json({ ok: false, error: "task_id and session_id are required" }, { status: 400 });
@@ -558,6 +565,7 @@ const server = serve({
           dedup_hash: body.dedup_hash,
           model: body.model,
           cost_coins: typeof body.cost_coins === "number" ? body.cost_coins : undefined,
+          result_source: body.result_source,
         });
         console.log(
           `[poller] registered ${body.kind} task ${body.task_id} for session ${body.session_id}` +
